@@ -5,6 +5,7 @@ dbcc
 !codec_matrix.dbc
 !mul_val.dbc
 !single_enum.dbc
+!tests/sdo_pairs.dbc
 core
 vgcore.*
 *.o
@@ -46,3 +47,4 @@ Release/
 .codex
 out/test_c/test_2c*
 out/test_sdodps/test_sdodps_generated
+out/test_sdo_pairs/

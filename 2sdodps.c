@@ -2,6 +2,7 @@
  * @copyright SUBLEQ LTD. (2025)
  * @license MIT */
 #include "2sdodps.h"
+#include "sdo_pairs.h"
 #include "util.h"
 #include <assert.h>
 #include <stdbool.h>
@@ -16,6 +17,9 @@
 #include <sys/stat.h>
 
 #define MAX_NAME_LENGTH (512u)
+
+static dbc_t *sdo_database;
+static can_msg_t *sdo_broadcast;
 
 static bool check_opcode_valtable(dbc_t *dbc)
 {
@@ -239,6 +243,8 @@ static can_msg_t **filter_sdo_messages(dbc_t *dbc, size_t *filtered_count)
 			continue;
 		if (!check_sdo_message(msg))
 			continue;
+		if (!strcmp(msg->name, "SDO_MASTER_ALL")) { sdo_broadcast = msg; continue; }
+		if (!strncmp(msg->name, "SDO_SLAVE_", 10)) continue;
 		filtered[(*filtered_count)++] = msg;
 	}
 
@@ -325,7 +331,7 @@ static const char *board_name(const can_msg_t *msg)
 	assert(msg);
 	assert(msg->name);
 	assert(has_sdo_prefix(msg->name));
-	return msg->name + 3;
+	return sdo_pair_key(msg) ? sdo_pair_key(msg) : msg->name + 3;
 }
 
 static char *board_file_name(const can_msg_t *msg)
@@ -645,6 +651,8 @@ static void emit_master_header_boards(FILE *o, can_msg_t **msgs, size_t count)
 		char *enum_name = format_alloc("%sVar", board);
 		fprintf(o, "static constexpr std::uint32_t SDO%s_CAN_ID = %" PRIu64 "u;\n",
 			board, (uint64_t)msg->id);
+		can_msg_t *response = sdo_pair_response(sdo_database, msg);
+		fprintf(o, "static constexpr std::uint32_t SDO%s_RESPONSE_CAN_ID = %" PRIu64 "u;\n", board, (uint64_t)response->id);
 		fprintf(o, "enum class %s : std::uint16_t {\n", enum_name);
 		signal_t *var_id = find_signal_by_name(msg, "var_id");
 		assert(var_id && var_id->val_list);
@@ -766,6 +774,17 @@ static void generate_master_hpp(can_msg_t **msgs, size_t count, const char *outd
 		"using TxCallback = bool (*)(std::uint32_t id, std::uint8_t dlc, std::uint64_t payload);\n"
 		"using ValueHook = void (*)(std::uint32_t id, std::uint16_t var_id);\n\n");
 	emit_master_header_boards(o, msgs, count);
+	if (sdo_broadcast) {
+		fprintf(o, "static constexpr std::uint32_t SDO_MASTER_ALL_CAN_ID = %luu;\n", sdo_broadcast->id);
+		for (size_t i = 0; i < sdo_database->message_count; ++i) {
+			can_msg_t *msg = sdo_database->messages[i];
+			if (!sdo_is_quiet_board(msg)) continue;
+			char *name = sanitize_macro(sdo_pair_key(msg));
+			fprintf(o, "static constexpr std::uint32_t FLASH_QUIET_%s = 1u << %zuu;\n",
+				name, sdo_quiet_bit(sdo_database, msg));
+			free(name);
+		}
+	}
 	fprintf(o,
 		"class Master {\n"
 		"public:\n"
@@ -773,6 +792,7 @@ static void generate_master_hpp(can_msg_t **msgs, size_t count, const char *outd
 		"\tvoid set_tx_callback(TxCallback cb);\n"
 		"\tvoid set_value_hook(ValueHook cb);\n"
 		"\tbool process(std::uint32_t id, std::uint64_t payload);\n");
+	if (sdo_broadcast) fprintf(o, "\tbool set_flash_quiet_mask(std::uint32_t mask);\n");
 	emit_master_header_class_methods(o, msgs, count);
 	fprintf(o, "\nprivate:\n");
 	emit_master_header_class_private(o, msgs, count);
@@ -923,6 +943,7 @@ static void generate_master_cpp(can_msg_t **msgs, size_t count, const char *outd
 		"\tconst Frame frame = sdodps_make_frame(id, opcode, var_id, 0u, raw_value, bit_length);\n"
 		"\treturn tx_(frame.id, frame.dlc, frame.payload);\n"
 		"}\n\n");
+	if (sdo_broadcast) fprintf(o, "bool Master::set_flash_quiet_mask(std::uint32_t mask) { return send(SDO_MASTER_ALL_CAN_ID, Opcode::SET_REQ, 1u, mask, 32u); }\n\n");
 	for (size_t i = 0; i < count; i++)
 		emit_master_cpp_board_methods(o, msgs[i]);
 	for (size_t i = 0; i < count; i++)
@@ -934,7 +955,7 @@ static void generate_master_cpp(can_msg_t **msgs, size_t count, const char *outd
 	for (size_t i = 0; i < count; i++) {
 		char *board_file = board_file_name(msgs[i]);
 		char *board_type = board_type_name(msgs[i]);
-		fprintf(o, "\tcase SDO%s_CAN_ID: return process_%s_response(id, payload);\n", board_type, board_file);
+		fprintf(o, "\tcase SDO%s_RESPONSE_CAN_ID: return process_%s_response(id, payload);\n", board_type, board_file);
 		free(board_type);
 		free(board_file);
 	}
@@ -1154,7 +1175,7 @@ static void generate_slave_cpp(can_msg_t *msg, const char *outdir)
 	fprintf(o, "bool Slave%s::send_response(Opcode opcode, %sVar var, std::uint64_t raw_value) {\n", board_type, board_type);
 	fprintf(o, "\tState &state = instance();\n");
 	fprintf(o, "\tif (!state.tx) return false;\n");
-	fprintf(o, "\tconst Frame frame = sdodps_make_frame(SDO%s_CAN_ID, opcode, static_cast<std::uint16_t>(var), 0u, raw_value, Master::%s_bit_length(var));\n",
+	fprintf(o, "\tconst Frame frame = sdodps_make_frame(SDO%s_RESPONSE_CAN_ID, opcode, static_cast<std::uint16_t>(var), 0u, raw_value, Master::%s_bit_length(var));\n",
 		board_type, board_file);
 	fprintf(o, "\treturn state.tx(frame.id, frame.dlc, frame.payload);\n");
 	fprintf(o, "}\n\n");
@@ -1185,6 +1206,9 @@ int dbc2sdodps(dbc_t *dbc, const char *dbc_file, const char *outdir)
 	assert(dbc_file);
 	assert(outdir);
 	apply_sigval_overrides(dbc, dbc_file);
+	sdo_database = dbc;
+	sdo_broadcast = NULL;
+	if (!sdo_validate_pairs(dbc)) { warning("SDO_DPS generation failed: invalid SDO pairs"); return -1; }
 	if (!check_opcode_valtable(dbc)) {
 		warning("SDO_DPS generation skipped: missing or invalid VAL_TABLE_ OPCODES");
 		return -1;
@@ -1192,7 +1216,7 @@ int dbc2sdodps(dbc_t *dbc, const char *dbc_file, const char *outdir)
 
 	size_t sdo_count = 0;
 	can_msg_t **sdo_msgs = filter_sdo_messages(dbc, &sdo_count);
-	if (sdo_count == 0) {
+	if (sdo_count == 0 && !sdo_broadcast) {
 		free(sdo_msgs);
 		warning("SDO_DPS generation skipped: no valid SDO messages found");
 		return -1;

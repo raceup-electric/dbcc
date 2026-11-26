@@ -23,7 +23,7 @@ CODECS  := ${DBCS:%.dbc=${OUTDIR}/%.c}
 CFLAGS  += -MMD
 TARGET  := dbcc
 
-.PHONY: doc all run clean test test_c test_c_codegen test_c_compile test_c_run test_ros test_sdodps test_rust
+.PHONY: doc all run clean test test_c test_c_codegen test_c_compile test_c_run test_ros test_sdodps test_rust test_sdo_pairs
 
 all: ${TARGET}
 
@@ -181,6 +181,18 @@ test_sdodps: ${TARGET}
 		-o ${TEST_SDODPS_DIR}/test_sdodps_generated
 	./${TEST_SDODPS_DIR}/test_sdodps_generated
 
+test_sdo_pairs: ${TARGET}
+	@mkdir -p ${OUTDIR}/test_sdo_pairs
+	./${TARGET} -d -o ${OUTDIR}/test_sdo_pairs tests/sdo_pairs.dbc
+	${CXX} -std=c++17 -I${OUTDIR}/test_sdo_pairs/sdo_pairs tests/test_sdo_pairs.cpp ${OUTDIR}/test_sdo_pairs/sdo_pairs/sdodps_master.cpp ${OUTDIR}/test_sdo_pairs/sdo_pairs/sdodps_slave_tcu.cpp -o ${OUTDIR}/test_sdo_pairs/check
+	./${OUTDIR}/test_sdo_pairs/check
+	./${TARGET} -R -o ${OUTDIR}/test_sdo_pairs tests/sdo_pairs.dbc
+	${RUSTC} --edition=2021 --test tests/test_sdo_pairs.rs -o ${OUTDIR}/test_sdo_pairs/check_rust
+	./${OUTDIR}/test_sdo_pairs/check_rust
+	sed '/BO_ 492 /,$$ s/flash_quiet m1 : 24|1@/flash_quiet m1 : 24|2@/' tests/sdo_pairs.dbc > ${OUTDIR}/test_sdo_pairs/invalid.dbc
+	@if ./${TARGET} -d -o ${OUTDIR}/test_sdo_pairs ${OUTDIR}/test_sdo_pairs/invalid.dbc; then echo 'mismatched SDO pair was accepted'; exit 1; fi
+	@if ./${TARGET} -R -o ${OUTDIR}/test_sdo_pairs ${OUTDIR}/test_sdo_pairs/invalid.dbc; then echo 'mismatched SDO pair was accepted'; exit 1; fi
+
 test_rust: ${TARGET}
 	@mkdir -p ${TEST_RUST_DIR}
 	./${TARGET} -R -o ${TEST_RUST_DIR} codec_matrix.dbc bitfield_edge.dbc mul_val.dbc sdodps.dbc
@@ -200,6 +212,7 @@ test:
 	printf '[time] run_generated_c: %d ms\n' "$$((t2-t1))"; \
 	t1=$$(date +%s%3N); $(MAKE) --no-print-directory test_sdodps; t2=$$(date +%s%3N); \
 	printf '[time] test_sdodps: %d ms\n' "$$((t2-t1))"; \
+	$(MAKE) --no-print-directory test_sdo_pairs; \
 	t1=$$(date +%s%3N); $(MAKE) --no-print-directory test_rust; t2=$$(date +%s%3N); \
 	printf '[time] test_rust: %d ms\n' "$$((t2-t1))"; \
 	tf=$$(date +%s%3N); \

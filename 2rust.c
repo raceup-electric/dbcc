@@ -4,6 +4,7 @@
  * @license MIT
  */
 #include "2rust.h"
+#include "sdo_pairs.h"
 #include "util.h"
 
 #include <assert.h>
@@ -1081,9 +1082,13 @@ static signal_t *find_mux_value(can_msg_t *msg, unsigned value)
 	return NULL;
 }
 
+static dbc_t *sdo_database;
+static can_msg_t *sdo_broadcast;
+
 static bool valid_sdo_message(can_msg_t *msg)
 {
-	if (!msg->name || strncmp(msg->name, "SDO", 3u))
+	if (!msg->name || strncmp(msg->name, "SDO", 3u) ||
+	    !strncmp(msg->name, "SDO_SLAVE_", 10u) || !strcmp(msg->name, "SDO_MASTER_ALL"))
 		return false;
 	signal_t *opcode = find_signal(msg, "opcode");
 	signal_t *var_id = find_signal(msg, "var_id");
@@ -1107,6 +1112,7 @@ static bool valid_sdo_message(can_msg_t *msg)
 
 static bool has_valid_sdo(const dbc_t *dbc)
 {
+	if (sdo_broadcast) return true;
 	for (size_t i = 0; i < dbc->message_count; i++)
 		if (valid_sdo_message(dbc->messages[i]))
 			return true;
@@ -1115,12 +1121,12 @@ static bool has_valid_sdo(const dbc_t *dbc)
 
 static char *sdo_board_type(can_msg_t *msg)
 {
-	return rust_pascal(msg->name + 3u);
+	return rust_pascal(sdo_pair_key(msg) ? sdo_pair_key(msg) : msg->name + 3u);
 }
 
 static char *sdo_board_snake(can_msg_t *msg)
 {
-	return rust_snake(msg->name + 3u);
+	return rust_snake(sdo_pair_key(msg) ? sdo_pair_key(msg) : msg->name + 3u);
 }
 
 static char *sdo_api_type(const signal_t *sig)
@@ -1478,6 +1484,7 @@ static void emit_sdo_master(FILE *o, const dbc_t *dbc)
 		"        tx(frame.id, frame.dlc, frame.payload)\n"
 		"    }\n\n",
 		o);
+	if (sdo_broadcast) fprintf(o, "    pub fn set_flash_quiet_mask(&mut self, mask: u32) -> bool { self.send(%lu, SdoOpcode::SetReq, 1, mask as u64, 32) }\n\n", sdo_broadcast->id);
 	for (size_t i = 0; i < dbc->message_count; i++)
 		if (valid_sdo_message(dbc->messages[i]))
 			emit_sdo_master_board_methods(o, dbc->messages[i]);
@@ -1503,7 +1510,7 @@ static void emit_sdo_master(FILE *o, const dbc_t *dbc)
 	for (size_t i = 0; i < dbc->message_count; i++) {
 		if (!valid_sdo_message(dbc->messages[i]))
 			continue;
-		char *upper = rust_upper(dbc->messages[i]->name);
+		char *upper = rust_upper(sdo_pair_response(dbc, dbc->messages[i])->name);
 		char *snake = sdo_board_snake(dbc->messages[i]);
 		fprintf(o, "            CAN_ID_%s => self.process_%s_response(id, payload),\n",
 			upper, snake);
@@ -1535,6 +1542,7 @@ static void emit_sdo_slave_board(FILE *o, can_msg_t *msg)
 	char *board = sdo_board_type(msg);
 	char *snake = sdo_board_snake(msg);
 	char *upper = rust_upper(msg->name);
+	char *response_upper = rust_upper(sdo_pair_response(sdo_database, msg)->name);
 	signal_t *var_id = find_signal(msg, "var_id");
 	fprintf(o,
 		"pub struct %sSdoSlave {\n"
@@ -1601,7 +1609,7 @@ static void emit_sdo_slave_board(FILE *o, can_msg_t *msg)
 		"    }\n\n"
 		"    fn process_get(&self, var: %sVar) -> bool {\n"
 		"        match var {\n",
-		board, upper, board);
+		board, response_upper, board);
 	for (size_t i = 0; i < var_id->val_list->val_list_item_count; i++) {
 		val_list_item_t *item = var_id->val_list->val_list_items[i];
 		char *variant = rust_pascal(item->name);
@@ -1657,6 +1665,7 @@ static void emit_sdo_slave_board(FILE *o, can_msg_t *msg)
 		"    pub fn notify(&self, var: %sVar) -> bool { self.process_get(var) }\n"
 		"}\n\n",
 		upper, board, board, board);
+	free(response_upper);
 	free(upper);
 	free(snake);
 	free(board);
@@ -1674,6 +1683,17 @@ static void emit_sdo(FILE *o, const dbc_t *dbc)
 	if (!has_valid_sdo(dbc))
 		return;
 	emit_sdo_common(o);
+	if (sdo_broadcast) {
+		for (size_t i = 0; i < dbc->message_count; ++i) {
+			can_msg_t *msg = dbc->messages[i];
+			if (!sdo_is_quiet_board(msg)) continue;
+			char *name = rust_upper(sdo_pair_key(msg));
+			fprintf(o, "pub const FLASH_QUIET_%s: u32 = 1u32 << %zu;\n",
+				name, sdo_quiet_bit(dbc, msg));
+			free(name);
+		}
+		fputc('\n', o);
+	}
 	for (size_t i = 0; i < dbc->message_count; i++)
 		if (valid_sdo_message(dbc->messages[i])) {
 			emit_sdo_board_enum(o, dbc->messages[i]);
@@ -1718,6 +1738,11 @@ int dbc2rust(dbc_t *dbc, FILE *output, const char *name, const char *dbc_file)
 	assert(name);
 	assert(dbc_file);
 	apply_sigval_overrides(dbc, dbc_file);
+	sdo_database = dbc;
+	sdo_broadcast = NULL;
+	if (!sdo_validate_pairs(dbc)) { warning("Rust generation failed: invalid SDO pairs"); return -1; }
+	for (size_t i = 0; i < dbc->message_count; ++i)
+		if (!strcmp(dbc->messages[i]->name, "SDO_MASTER_ALL")) sdo_broadcast = dbc->messages[i];
 	emit_prelude(output, dbc, name);
 	emit_enums(output, dbc);
 	for (size_t i = 0; i < dbc->message_count; i++)

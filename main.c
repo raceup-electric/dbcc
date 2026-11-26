@@ -637,11 +637,13 @@ int main(int argc, char **argv)
 		copts.generate_unpack = true;
 	}
 
+	int failed = 0;
 	for (int i = dbcc_optind; i < argc; i++) {
 		debug("reading => %s", argv[i]);
 		mpc_ast_t *ast = parse_dbc_file_by_name(argv[i]);
 		if (!ast) {
 			warning("could not parse file '%s'", argv[i]);
+			failed = 1;
 			continue;
 		}
 		if (verbose(LOG_DEBUG))
@@ -695,8 +697,10 @@ int main(int argc, char **argv)
 		default:
 			error("invalid conversion type: %d", convert);
 		}
-			if (r < 0)
-				warning("conversion process failed: %u/%u", r, convert);
+			if (r < 0) {
+				warning("conversion process failed: %d/%u", r, convert);
+				failed = 1;
+			}
 			if (outdir)
 				free(outpath);
 			free(input_name);
@@ -705,5 +709,5 @@ int main(int argc, char **argv)
 	}
 	free(ecu_whitelist);
 
-	return 0;
+	return failed;
 }
