@@ -1,5 +1,5 @@
 #[allow(dead_code)]
-#[path = "../.build/test_sdo_pairs/sdo_pairs.rs"]
+#[path = "../.build/test_sdodps/sdodps.rs"]
 mod dbc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;

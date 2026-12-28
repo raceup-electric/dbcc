@@ -11,7 +11,7 @@ FIXTURES := tests/fixtures
 TEST_C_DIR := $(OUTDIR)/test_c
 TEST_ROS_DIR := $(OUTDIR)/test_ros
 TEST_RUST_DIR := $(OUTDIR)/test_rust
-TEST_SDO_DIR := $(OUTDIR)/test_sdo_pairs
+TEST_SDODPS_DIR := $(OUTDIR)/test_sdodps
 
 SOURCES := $(wildcard *.c)
 OBJECTS := $(SOURCES:%.c=$(OBJDIR)/%.o)
@@ -35,12 +35,12 @@ XMLS    := $(patsubst %.dbc,$(OUTDIR)/%.xml,$(filter-out mul_val.dbc,$(DBCS)))
 XHTMLS  := $(XMLS:.xml=.xhtml)
 CODECS  := $(DBCS:%.dbc=$(OUTDIR)/%.c)
 
-.PHONY: doc all run clean test test_c test_c_codegen test_c_compile test_c_run test_ros test_rust test_sdo_pairs
+.PHONY: doc all run clean test test_c test_c_codegen test_c_compile test_c_run test_ros test_rust test_sdodps
 .DELETE_ON_ERROR:
 
 all: $(TARGET)
 
-$(OUTDIR) $(OBJDIR) $(DOCDIR) $(TEST_C_DIR) $(TEST_ROS_DIR) $(TEST_RUST_DIR) $(TEST_SDO_DIR):
+$(OUTDIR) $(OBJDIR) $(DOCDIR) $(TEST_C_DIR) $(TEST_ROS_DIR) $(TEST_RUST_DIR) $(TEST_SDODPS_DIR):
 	@mkdir -p $@
 
 $(OBJDIR)/%.o: %.c makefile | $(OBJDIR)
@@ -141,16 +141,16 @@ $(TEST_ROS_FILES): $(TEST_ROS_DIR)/%/package.xml: $(FIXTURES)/%.dbc $(DBCC_BIN) 
 
 test_ros: $(TEST_ROS_FILES) $(TEST_ROS_DIR)/COLCON_IGNORE
 
-test_sdo_pairs: $(DBCC_BIN) $(FIXTURES)/sdo_pairs.dbc | $(TEST_SDO_DIR)
-	"$(DBCC)" $(DBCCFLAGS) -d -o $(TEST_SDO_DIR) $(FIXTURES)/sdo_pairs.dbc
-	$(CXX) $(CXXFLAGS) -I$(TEST_SDO_DIR)/sdo_pairs tests/test_sdo_pairs.cpp $(TEST_SDO_DIR)/sdo_pairs/sdodps_master.cpp $(TEST_SDO_DIR)/sdo_pairs/sdodps_slave_tcu.cpp -o $(TEST_SDO_DIR)/check
-	./$(TEST_SDO_DIR)/check
-	"$(DBCC)" $(DBCCFLAGS) -R -o $(TEST_SDO_DIR) $(FIXTURES)/sdo_pairs.dbc
-	$(RUSTC) --edition=2021 --test -D warnings tests/test_sdo_pairs.rs -o $(TEST_SDO_DIR)/check_rust
-	./$(TEST_SDO_DIR)/check_rust
-	sed '/BO_ 492 /,$$ s/flash_quiet m1 : 24|1@/flash_quiet m1 : 24|2@/' $(FIXTURES)/sdo_pairs.dbc > $(TEST_SDO_DIR)/invalid.dbc
-	@if "$(DBCC)" -d -o $(TEST_SDO_DIR) $(TEST_SDO_DIR)/invalid.dbc; then echo 'mismatched SDO pair was accepted'; exit 1; fi
-	@if "$(DBCC)" -R -o $(TEST_SDO_DIR) $(TEST_SDO_DIR)/invalid.dbc; then echo 'mismatched SDO pair was accepted'; exit 1; fi
+test_sdodps: $(DBCC_BIN) $(FIXTURES)/sdodps.dbc | $(TEST_SDODPS_DIR)
+	"$(DBCC)" $(DBCCFLAGS) -d -o $(TEST_SDODPS_DIR) $(FIXTURES)/sdodps.dbc
+	$(CXX) $(CXXFLAGS) -I$(TEST_SDODPS_DIR)/sdodps tests/test_sdodps.cpp $(TEST_SDODPS_DIR)/sdodps/sdodps_master.cpp $(TEST_SDODPS_DIR)/sdodps/sdodps_slave_tcu.cpp -o $(TEST_SDODPS_DIR)/test_sdodps_cpp
+	./$(TEST_SDODPS_DIR)/test_sdodps_cpp
+	"$(DBCC)" $(DBCCFLAGS) -R -o $(TEST_SDODPS_DIR) $(FIXTURES)/sdodps.dbc
+	$(RUSTC) --edition=2021 --test -D warnings tests/test_sdodps.rs -o $(TEST_SDODPS_DIR)/test_sdodps_rust
+	./$(TEST_SDODPS_DIR)/test_sdodps_rust
+	sed '/BO_ 492 /,$$ s/flash_quiet m1 : 24|1@/flash_quiet m1 : 24|2@/' $(FIXTURES)/sdodps.dbc > $(TEST_SDODPS_DIR)/invalid.dbc
+	@if "$(DBCC)" -d -o $(TEST_SDODPS_DIR) $(TEST_SDODPS_DIR)/invalid.dbc; then echo 'mismatched SDO pair was accepted'; exit 1; fi
+	@if "$(DBCC)" -R -o $(TEST_SDODPS_DIR) $(TEST_SDODPS_DIR)/invalid.dbc; then echo 'mismatched SDO pair was accepted'; exit 1; fi
 
 TEST_RUST_FIXTURES := $(addprefix $(FIXTURES)/,codec_matrix.dbc bitfield_edge.dbc mul_val.dbc)
 
@@ -170,8 +170,8 @@ test: $(DBCC_BIN)
 	printf '[time] compile_generated_c: %d ms\n' "$$((t2-t1))"; \
 	t1=$$(date +%s%3N); $(MAKE) --no-print-directory test_c_run; t2=$$(date +%s%3N); \
 	printf '[time] run_generated_c: %d ms\n' "$$((t2-t1))"; \
-	t1=$$(date +%s%3N); $(MAKE) --no-print-directory test_sdo_pairs; t2=$$(date +%s%3N); \
-	printf '[time] test_sdo_pairs: %d ms\n' "$$((t2-t1))"; \
+	t1=$$(date +%s%3N); $(MAKE) --no-print-directory test_sdodps; t2=$$(date +%s%3N); \
+	printf '[time] test_sdodps: %d ms\n' "$$((t2-t1))"; \
 	t1=$$(date +%s%3N); $(MAKE) --no-print-directory test_rust; t2=$$(date +%s%3N); \
 	printf '[time] test_rust: %d ms\n' "$$((t2-t1))"; \
 	tf=$$(date +%s%3N); \
