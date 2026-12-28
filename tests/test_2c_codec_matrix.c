@@ -1,4 +1,4 @@
-#include "../out/test_c/codec_matrix.h"
+#include "codec_matrix.h"
 #include "test_2c_common.h"
 
 int test_2c_codec_matrix(void) {

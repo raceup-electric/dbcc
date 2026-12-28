@@ -1,4 +1,4 @@
-#include "../out/test_c/bitfield_edge.h"
+#include "bitfield_edge.h"
 #include "test_2c_common.h"
 
 int test_2c_bitfield_edge(void) {

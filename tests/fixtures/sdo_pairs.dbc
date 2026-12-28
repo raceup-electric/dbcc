@@ -3,6 +3,7 @@ NS_ :
     NS_DESC_
     VAL_
     VAL_TABLE_
+    SIG_VALTYPE_
 
 BS_:
 BU_: TCU TOOL
@@ -33,6 +34,7 @@ BO_ 491 SDO_MASTER_TCU: 7 TOOL
  SG_ flash_quiet m1 : 24|1@1+ (1,0) [0|1] "" TCU
  SG_ scaled_value m2 : 24|8@1+ (0.01,0) [0.01|1] "" TCU
  SG_ signed_value m3 : 24|8@1- (0.25,0) [-2|2] "" TCU
+ SG_ float_value m4 : 24|32@1+ (1,0) [0|0] "" TCU
 BO_ 492 SDO_SLAVE_TCU: 7 TCU
  SG_ opcode : 0|8@1+ (1,0) [0|255] "" TOOL
  SG_ var_id M : 8|10@1+ (1,0) [0|1023] "" TOOL
@@ -41,13 +43,16 @@ BO_ 492 SDO_SLAVE_TCU: 7 TCU
  SG_ flash_quiet m1 : 24|1@1+ (1,0) [0|1] "" TOOL
  SG_ scaled_value m2 : 24|8@1+ (0.01,0) [0.01|1] "" TOOL
  SG_ signed_value m3 : 24|8@1- (0.25,0) [-2|2] "" TOOL
+ SG_ float_value m4 : 24|32@1+ (1,0) [0|0] "" TOOL
 VAL_ 490 opcode OPCODES;
 VAL_ 490 var_id 0 "dbc_hash" 1 "flash_quiet_mask";
 VAL_ 491 opcode OPCODES;
-VAL_ 491 var_id 0 "dbc_hash" 1 "flash_quiet" 2 "scaled_value" 3 "signed_value";
+VAL_ 491 var_id 0 "dbc_hash" 1 "flash_quiet" 2 "scaled_value" 3 "signed_value" 4 "float_value";
 VAL_ 492 opcode OPCODES;
-VAL_ 492 var_id 0 "dbc_hash" 1 "flash_quiet" 2 "scaled_value" 3 "signed_value";
+VAL_ 492 var_id 0 "dbc_hash" 1 "flash_quiet" 2 "scaled_value" 3 "signed_value" 4 "float_value";
 VAL_ 495 opcode OPCODES;
 VAL_ 495 var_id 0 "dbc_hash" 1 "flash_quiet";
 VAL_ 496 opcode OPCODES;
 VAL_ 496 var_id 0 "dbc_hash" 1 "flash_quiet";
+SIG_VALTYPE_ 491 float_value : 1;
+SIG_VALTYPE_ 492 float_value : 1;

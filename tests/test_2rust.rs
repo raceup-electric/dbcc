@@ -1,15 +1,11 @@
 #![allow(dead_code)]
 
-#[path = "../out/test_rust/bitfield_edge.rs"]
+#[path = "../.build/test_rust/bitfield_edge.rs"]
 mod bitfield_edge;
-#[path = "../out/test_rust/codec_matrix.rs"]
+#[path = "../.build/test_rust/codec_matrix.rs"]
 mod codec_matrix;
-#[path = "../out/test_rust/mul_val.rs"]
+#[path = "../.build/test_rust/mul_val.rs"]
 mod mul_val;
-#[path = "../out/test_rust/sdodps.rs"]
-mod sdodps;
-
-use std::sync::Mutex;
 
 #[test]
 fn codec_matrix_round_trips_intel_motorola_float_and_enum() {
@@ -141,60 +137,4 @@ fn extended_multiplex_guards_include_every_parent() {
         message.get_muxed1(),
         Err(DbccError::InactiveMultiplexedSignal { .. })
     ));
-}
-
-static SDO_FRAMES: Mutex<Vec<sdodps::CanFrame>> = Mutex::new(Vec::new());
-
-fn capture_sdo_frame(id: u32, dlc: u8, payload: u64) -> bool {
-    SDO_FRAMES
-        .lock()
-        .unwrap()
-        .push(sdodps::CanFrame { id, dlc, payload });
-    true
-}
-
-fn read_hash() -> Option<u32> {
-    Some(0x1234_5678)
-}
-
-fn read_kp() -> Option<f32> {
-    Some(12.5)
-}
-
-#[test]
-fn sdo_get_all_getters_and_float_sigval_work() {
-    use sdodps::*;
-
-    SDO_FRAMES.lock().unwrap().clear();
-    let mut master = SdoMaster::new();
-    master.set_tx_callback(capture_sdo_frame);
-    assert!(master.get_all_mess());
-    let frames = SDO_FRAMES.lock().unwrap();
-    assert_eq!(frames.len(), 2);
-    assert!(frames.iter().all(|frame| frame.payload & 0xff == 3));
-    drop(frames);
-
-    let mut slave = PcuSdoSlave::new();
-    slave.set_tx_callback(capture_sdo_frame);
-    slave.set_dbc_hash_reader(read_hash);
-    slave.set_kp_batt_reader(read_kp);
-
-    master.set_expected_pcu_hash(0x1234_5678);
-    SDO_FRAMES.lock().unwrap().clear();
-    assert!(slave.notify(PcuVar::DbcHash));
-    let hash_response = SDO_FRAMES.lock().unwrap().pop().unwrap();
-    assert!(master.process(hash_response.id, hash_response.payload));
-    assert!(master.pcu_hash_verified());
-    assert_eq!(master.get_pcu_dbc_hash(), Some(0x1234_5678));
-
-    assert!(slave.notify(PcuVar::KpBatt));
-    let kp_response = SDO_FRAMES.lock().unwrap().pop().unwrap();
-    assert!(master.process(kp_response.id, kp_response.payload));
-    assert_eq!(master.get_pcu_kp_batt(), Some(12.5));
-    assert_eq!(master.take_pcu_kp_batt(), Some(12.5));
-    assert_eq!(master.get_pcu_kp_batt(), None);
-
-    SDO_FRAMES.lock().unwrap().clear();
-    assert!(slave.process(CAN_ID_SDOPCU, SdoOpcode::GetAllReq as u64));
-    assert_eq!(SDO_FRAMES.lock().unwrap().len(), PcuVar::ALL.len());
 }

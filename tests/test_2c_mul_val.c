@@ -1,4 +1,4 @@
-#include "../out/test_c/mul_val.h"
+#include "mul_val.h"
 #include "test_2c_common.h"
 
 int test_2c_mul_val(void) {

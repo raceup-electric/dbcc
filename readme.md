@@ -36,8 +36,15 @@ You should be able to type:
 
 	make
 
-To build, an executable called 'dbcc' is produced. To test run the tests, 
-[xmllint][] is required. 
+`make` builds `.build/dbcc` and creates a `./dbcc` symlink for existing callers.
+`make test` regenerates the outputs from `tests/fixtures/` under `.build/`.
+The test suite uses a C++17 compiler and `rustc` in addition to the tools above.
+
+`make run` generates sample C, XML, and XHTML files under `.build/` and
+requires `xmllint` and `xsltproc`. The C samples and codec tests cover
+`tests/fixtures/mul_val.dbc`. Its extended multiplexing is currently unsupported
+by the XML exporter. `make doc` writes rendered documentation to
+`.build/docs/` using Pandoc. `make clean` removes these generated files.
 
 ## C Coding Standards
 
@@ -119,7 +126,7 @@ You can use the following functions to convert to/from a CAN message:
 	}
 
 The code generator will make a structure based on the file name of the DBC
-file, so for the example DBC file 'ex1.dbc' a data structure called
+file, so for the example DBC file `tests/fixtures/ex1.dbc` a data structure called
 'can\_obj\_ex1\_h\_t' is made. In version 3 this structure contains the active
 CAN ID and a `messages` union with all CAN message structures. This keeps the
 object size close to the largest generated message structure instead of growing
@@ -294,18 +301,18 @@ Or something similar. This would be another output module.
 [C]: https://en.wikipedia.org/wiki/C_%28programming_language%29
 [CAN]: https://en.wikipedia.org/wiki/CAN_bus
 [license]: LICENSE
-[manual page]: dbcc.1
+[manual page]: docs/dbcc.1
 [MIT]: https://en.wikipedia.org/wiki/MIT_License
 [3 Clause BSD]: https://en.wikipedia.org/wiki/BSD_licenses
 [MPC]: https://github.com/orangeduck/mpc
 [mpc.c]: mpc.c
 [mpc.h]: mpc.h
-[dbc.md]: dbc.md
-[dbc.vim]: dbc.vim
+[dbc.md]: docs/dbc.md
+[dbc.vim]: docs/dbc.vim
 [Vim]: http://www.vim.org/download.php
 [XML]: https://en.wikipedia.org/wiki/XML
-[XSD]: dbcc.xsd
-[XSLT]: dbcc.xslt
+[XSD]: docs/dbcc.xsd
+[XSLT]: docs/dbcc.xslt
 [MISRA C]: https://misra.org.uk/
 [IEEE-754]: https://en.wikipedia.org/wiki/IEEE_754
 [indent]: https://www.gnu.org/software/indent/

@@ -1,4 +1,4 @@
-#include "../out/test_c/float_signal.h"
+#include "float_signal.h"
 #include "test_2c_common.h"
 
 int test_2c_float_signal(void) {

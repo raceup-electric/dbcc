@@ -20,6 +20,16 @@ static bool read_quiet(std::uint8_t *value) {
 	return true;
 }
 
+static bool read_hash(std::uint32_t *value) {
+	*value = 0x12345678u;
+	return true;
+}
+
+static bool read_float(float *value) {
+	*value = 12.5f;
+	return true;
+}
+
 static bool write_scaled(float) {
 	++writes;
 	return true;
@@ -60,4 +70,21 @@ int main() {
 	assert(Slave::process(491u, 0x65000202ULL));
 	assert(frame_id == 492u && frame_data == 0x000002fdULL);
 	assert(writes == 2u);
+
+	master.set_expected_tcu_hash(0x12345678u);
+	Slave::set_dbc_hash_reader(read_hash);
+	Slave::set_float_value_reader(read_float);
+	assert(!master.request_tcu(sdodps::TcuVar::float_value));
+	assert(master.request_tcu(sdodps::TcuVar::dbc_hash));
+	assert(Slave::process(frame_id, frame_data));
+	assert(master.process(frame_id, frame_data));
+	std::uint32_t hash{};
+	assert(master.take_tcu_dbc_hash(&hash));
+	assert(hash == 0x12345678u && master.tcu_hash_verified());
+	assert(master.request_tcu(sdodps::TcuVar::float_value));
+	assert(Slave::process(frame_id, frame_data));
+	assert(master.process(frame_id, frame_data));
+	float value{};
+	assert(master.take_tcu_float_value(&value));
+	assert(value == 12.5f);
 }

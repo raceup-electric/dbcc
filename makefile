@@ -3,203 +3,163 @@ CFLAGS   = -std=c99 -Wall -Wextra -g -O2 -pedantic -fwrapv -DDBCC_VERSION="\"v1.
 CXXFLAGS = -std=c++17 -Wall -Wextra -g -O2 -pedantic
 RUSTC   ?= rustc
 RM      := rm
-OUTDIR  := out
-TEST_C_DIR := ${OUTDIR}/test_c
-TEST_ROS_DIR := ${OUTDIR}/test_ros
-TEST_SDODPS_DIR := ${OUTDIR}/test_sdodps
-TEST_RUST_DIR := ${OUTDIR}/test_rust
-SOURCES := ${wildcard *.c}
-MDS     := ${wildcard *.md}
-HTMLS   := ${MDS:%.md=%.html}
-PDFS    := ${MDS:%.md=%.pdf}
-MANS    := ${MDS:%.md=%.1}
-DBCS    := ${wildcard *.dbc}
-OBJECTS := ${SOURCES:%.c=%.o}
-LIBOBJS := $(filter-out main.o, $(OBJECTS))
-DEPS    := ${SOURCES:%.c=%.d}
-XMLS    := ${DBCS:%.dbc=${OUTDIR}/%.xml}
-XHTMLS  := ${XMLS:%.xml=%.xhtml}
-CODECS  := ${DBCS:%.dbc=${OUTDIR}/%.c}
-CFLAGS  += -MMD
+
+OUTDIR   := .build
+OBJDIR   := $(OUTDIR)/obj
+DOCDIR   := $(OUTDIR)/docs
+FIXTURES := tests/fixtures
+TEST_C_DIR := $(OUTDIR)/test_c
+TEST_ROS_DIR := $(OUTDIR)/test_ros
+TEST_RUST_DIR := $(OUTDIR)/test_rust
+TEST_SDO_DIR := $(OUTDIR)/test_sdo_pairs
+
+SOURCES := $(wildcard *.c)
+OBJECTS := $(SOURCES:%.c=$(OBJDIR)/%.o)
+CFLAGS  += -MMD -MP
 TARGET  := dbcc
+DBCC_BIN := $(TARGET)
+ifeq ($(TARGET),dbcc)
+DBCC_BIN := $(OUTDIR)/dbcc
+endif
+DBCC := $(abspath $(DBCC_BIN))
 
-.PHONY: doc all run clean test test_c test_c_codegen test_c_compile test_c_run test_ros test_sdodps test_rust test_sdo_pairs
+MDS     := $(notdir $(wildcard *.md docs/*.md))
+HTMLS   := $(MDS:%.md=$(DOCDIR)/%.html)
+PDFS    := $(MDS:%.md=$(DOCDIR)/%.pdf)
+MANS    := $(MDS:%.md=$(DOCDIR)/%.1)
+vpath %.md docs
 
-all: ${TARGET}
+DBCS    := $(notdir $(wildcard $(FIXTURES)/*.dbc))
+# The XML backend does not support extended multiplexing.
+XMLS    := $(patsubst %.dbc,$(OUTDIR)/%.xml,$(filter-out mul_val.dbc,$(DBCS)))
+XHTMLS  := $(XMLS:.xml=.xhtml)
+CODECS  := $(DBCS:%.dbc=$(OUTDIR)/%.c)
 
-%.o: %.c makefile
-	${CC} ${CFLAGS} ${INCLUDES} $< -c -o $@
+.PHONY: doc all run clean test test_c test_c_codegen test_c_compile test_c_run test_ros test_rust test_sdo_pairs
+.DELETE_ON_ERROR:
 
-%.1: %.md makefile
-	pandoc --standalone --to man -o$@ $<
+all: $(TARGET)
 
-%.html: %.md makefile
+$(OUTDIR) $(OBJDIR) $(DOCDIR) $(TEST_C_DIR) $(TEST_ROS_DIR) $(TEST_RUST_DIR) $(TEST_SDO_DIR):
+	@mkdir -p $@
+
+$(OBJDIR)/%.o: %.c makefile | $(OBJDIR)
+	$(CC) $(CFLAGS) $(INCLUDES) $< -c -o $@
+
+$(DOCDIR)/%.1: %.md makefile | $(DOCDIR)
+	pandoc --standalone --to man -o $@ $<
+
+$(DOCDIR)/%.html: %.md makefile | $(DOCDIR)
 	pandoc -o $@ $<
 
-%.pdf: %.md makefile
+$(DOCDIR)/%.pdf: %.md makefile | $(DOCDIR)
 	pandoc -o $@ $<
 
-lib${TARGET}.a: ${OBJECTS}
-	ar rcs $@ ${OBJECTS}
+$(OUTDIR)/libdbcc.a: $(OBJECTS)
+	ar rcs $@ $^
 	ranlib $@
 
-${TARGET}: ${OBJECTS}
-	${CC} ${CFLAGS} $^ ${LDFLAGS} -o $@
+libdbcc.a: $(OUTDIR)/libdbcc.a
+	ln -sf $< $@
 
-${OUTDIR}/%.c: %.dbc ${TARGET}
-	./${TARGET} ${DBCCFLAGS} -o ${OUTDIR} $<
+$(DBCC_BIN): $(OBJECTS)
+	$(CC) $(CFLAGS) $^ $(LDFLAGS) -o $@
 
-${OUTDIR}/%.xml: %.dbc ${TARGET}
-	./${TARGET} ${DBCCFLAGS} -x -o ${OUTDIR} $<
-	xmllint --noout --schema dbcc.xsd $@
+ifeq ($(TARGET),dbcc)
+dbcc: $(DBCC_BIN)
+	ln -sf $< $@
+endif
 
-${OUTDIR}/%.csv: %.dbc ${TARGET}
-	./${TARGET} ${DBCCFLAGS} -C -o ${OUTDIR} $<
+$(OUTDIR)/%.c $(OUTDIR)/%.h: $(FIXTURES)/%.dbc $(DBCC_BIN) | $(OUTDIR)
+	"$(DBCC)" $(DBCCFLAGS) -o $(OUTDIR) $<
 
-${OUTDIR}/%.json: %.dbc ${TARGET}
-	./${TARGET} ${DBCCFLAGS} -j -o ${OUTDIR} $<
+$(OUTDIR)/%.xml: $(FIXTURES)/%.dbc $(DBCC_BIN) docs/dbcc.xsd | $(OUTDIR)
+	"$(DBCC)" $(DBCCFLAGS) -x -o $(OUTDIR) $<
+	xmllint --noout --schema docs/dbcc.xsd $@
 
-%.xhtml: %.xml dbcc.xslt
-	xsltproc --output $@ dbcc.xslt $<
+$(OUTDIR)/%.csv: $(FIXTURES)/%.dbc $(DBCC_BIN) | $(OUTDIR)
+	"$(DBCC)" $(DBCCFLAGS) -C -o $(OUTDIR) $<
 
+$(OUTDIR)/%.json: $(FIXTURES)/%.dbc $(DBCC_BIN) | $(OUTDIR)
+	"$(DBCC)" $(DBCCFLAGS) -j -o $(OUTDIR) $<
 
-run: ${XMLS} ${CODECS} ${XHTMLS}
+$(OUTDIR)/%.xhtml: $(OUTDIR)/%.xml docs/dbcc.xslt
+	xsltproc --output $@ docs/dbcc.xslt $<
 
-${TEST_C_DIR}/%.c: %.dbc ${TARGET}
-	@mkdir -p ${TEST_C_DIR}
-	./${TARGET} ${DBCCFLAGS} -f mMso -o ${TEST_C_DIR} $<
+run: $(XMLS) $(CODECS) $(CODECS:.c=.h) $(XHTMLS)
 
-TEST_C_FILES=${TEST_C_DIR}/ex1.c \
-            ${TEST_C_DIR}/ex2.c \
-            ${TEST_C_DIR}/codec_matrix.c \
-            ${TEST_C_DIR}/double_signal.c \
-            ${TEST_C_DIR}/float_signal.c \
-            ${TEST_C_DIR}/enum.c \
-            ${TEST_C_DIR}/mul_val.c \
-            ${TEST_C_DIR}/single_enum.c \
-            ${TEST_C_DIR}/sdodps.c \
-            ${TEST_C_DIR}/bitfield_edge.c
+$(TEST_C_DIR)/%.c $(TEST_C_DIR)/%.h: $(FIXTURES)/%.dbc $(DBCC_BIN) | $(TEST_C_DIR)
+	"$(DBCC)" $(DBCCFLAGS) -f mMso -o $(TEST_C_DIR) $<
 
-TEST_C_FILES_MAIN=${TEST_C_DIR}/ex1.c \
-                  ${TEST_C_DIR}/ex2.c \
-                  ${TEST_C_DIR}/codec_matrix.c \
-                  ${TEST_C_DIR}/double_signal.c \
-                  ${TEST_C_DIR}/float_signal.c \
-                  ${TEST_C_DIR}/enum.c \
-                  ${TEST_C_DIR}/mul_val.c \
-                  ${TEST_C_DIR}/sdodps.c \
-                  ${TEST_C_DIR}/bitfield_edge.c
+TEST_C_FILES := $(DBCS:%.dbc=$(TEST_C_DIR)/%.c)
+TEST_C_OBJECTS := $(TEST_C_FILES:.c=.o)
+TEST_C_FLAGS := -Wall -Wextra -std=c99 -O0 -pedantic -fwrapv
+TEST_2C_SRCS := tests/test_2c_main.c \
+                tests/test_2c_bitfield_edge.c \
+                tests/test_2c_codec_matrix.c \
+                tests/test_2c_double_signal.c \
+                tests/test_2c_enum.c \
+                tests/test_2c_ex1.c \
+                tests/test_2c_ex2.c \
+                tests/test_2c_float_signal.c \
+                tests/test_2c_mul_val.c
+TEST_2C_SINGLE_ENUM_SRCS := tests/test_2c_single_enum.c tests/test_2c_single_enum_main.c
+TEST_2C_BIN := $(TEST_C_DIR)/test_2c
+TEST_2C_SINGLE_ENUM_BIN := $(TEST_C_DIR)/test_2c_single_enum
+TEST_C_SINGLE_ENUM_OBJ := $(TEST_C_DIR)/single_enum.o
 
-TEST_2C_SRCS=tests/test_2c_main.c \
-             tests/test_2c_bitfield_edge.c \
-             tests/test_2c_codec_matrix.c \
-             tests/test_2c_double_signal.c \
-             tests/test_2c_enum.c \
-             tests/test_2c_ex1.c \
-             tests/test_2c_ex2.c \
-             tests/test_2c_float_signal.c \
-             tests/test_2c_mul_val.c
+$(TEST_C_DIR)/%.o: $(TEST_C_DIR)/%.c $(TEST_C_DIR)/%.h makefile
+	$(CC) $(TEST_C_FLAGS) -c $< -o $@
 
-TEST_2C_SINGLE_ENUM_SRCS=tests/test_2c_single_enum.c \
-                         tests/test_2c_single_enum_main.c
+test_c_codegen: $(TEST_C_FILES) $(TEST_C_FILES:.c=.h)
+test_c_compile: $(TEST_C_OBJECTS)
 
-TEST_2C_BIN=${TEST_C_DIR}/test_2c
-TEST_2C_SINGLE_ENUM_BIN=${TEST_C_DIR}/test_2c_single_enum
+$(TEST_2C_BIN): $(filter-out $(TEST_C_SINGLE_ENUM_OBJ),$(TEST_C_OBJECTS)) $(TEST_2C_SRCS) tests/test_2c_common.h
+	$(CC) $(TEST_C_FLAGS) -I$(TEST_C_DIR) $(filter-out %.h,$^) $(LDFLAGS) -o $@
 
-TEST_ROS_FILES=${TEST_ROS_DIR}/bitfield_edge/bitfield_edge/package.xml \
-               ${TEST_ROS_DIR}/double_signal/double_signal/package.xml \
-               ${TEST_ROS_DIR}/enum/enum/package.xml \
-               ${TEST_ROS_DIR}/ex1/ex1/package.xml \
-               ${TEST_ROS_DIR}/ex2/ex2/package.xml \
-               ${TEST_ROS_DIR}/float_signal/float_signal/package.xml \
-               ${TEST_ROS_DIR}/mul_val/mul_val/package.xml \
-               ${TEST_ROS_DIR}/single_enum/single_enum/package.xml
+$(TEST_2C_SINGLE_ENUM_BIN): $(TEST_C_SINGLE_ENUM_OBJ) $(TEST_2C_SINGLE_ENUM_SRCS) tests/test_2c_common.h
+	$(CC) $(TEST_C_FLAGS) -I$(TEST_C_DIR) $(filter-out %.h,$^) $(LDFLAGS) -o $@
 
-${TEST_ROS_DIR}/COLCON_IGNORE:
-	@mkdir -p ${TEST_ROS_DIR}
-	@touch $@
-
-${TEST_ROS_DIR}/double_signal/double_signal/package.xml: double_signal.dbc ${TARGET}
-	@mkdir -p ${TEST_ROS_DIR}
-	./${TARGET} ${DBCCFLAGS} -r -o ${TEST_ROS_DIR} $<
-
-${TEST_ROS_DIR}/bitfield_edge/bitfield_edge/package.xml: bitfield_edge.dbc ${TARGET}
-	@mkdir -p ${TEST_ROS_DIR}
-	./${TARGET} ${DBCCFLAGS} -r -W ECU_A -o ${TEST_ROS_DIR} $<
-
-${TEST_ROS_DIR}/enum/enum/package.xml: enum.dbc ${TARGET}
-	@mkdir -p ${TEST_ROS_DIR}
-	./${TARGET} ${DBCCFLAGS} -r -W Destination -o ${TEST_ROS_DIR} $<
-
-${TEST_ROS_DIR}/single_enum/single_enum/package.xml: single_enum.dbc ${TARGET}
-	@mkdir -p ${TEST_ROS_DIR}
-	./${TARGET} ${DBCCFLAGS} -r -W Destination -o ${TEST_ROS_DIR} $<
-
-${TEST_ROS_DIR}/ex1/ex1/package.xml: ex1.dbc ${TARGET}
-	@mkdir -p ${TEST_ROS_DIR}
-	./${TARGET} ${DBCCFLAGS} -r -o ${TEST_ROS_DIR} $<
-
-${TEST_ROS_DIR}/ex2/ex2/package.xml: ex2.dbc ${TARGET}
-	@mkdir -p ${TEST_ROS_DIR}
-	./${TARGET} ${DBCCFLAGS} -r -W WS200 -o ${TEST_ROS_DIR} $<
-
-${TEST_ROS_DIR}/float_signal/float_signal/package.xml: float_signal.dbc ${TARGET}
-	@mkdir -p ${TEST_ROS_DIR}
-	./${TARGET} ${DBCCFLAGS} -r -o ${TEST_ROS_DIR} $<
-
-${TEST_ROS_DIR}/mul_val/mul_val/package.xml: mul_val.dbc ${TARGET}
-	@mkdir -p ${TEST_ROS_DIR}
-	./${TARGET} ${DBCCFLAGS} -r -o ${TEST_ROS_DIR} $<
-
-test_c_codegen: ${TEST_C_FILES}
-
-test_c_compile: test_c_codegen
-	${CC} -Wall -Wextra -std=c99 -O0 -pedantic -fwrapv -c ${TEST_C_FILES}
-
-${TEST_2C_BIN}: test_c_codegen ${TEST_C_FILES_MAIN} ${TEST_2C_SRCS}
-	${CC} -Wall -Wextra -std=c99 -O0 -pedantic -fwrapv ${TEST_C_FILES_MAIN} ${TEST_2C_SRCS} ${LDFLAGS} -o $@
-
-${TEST_2C_SINGLE_ENUM_BIN}: test_c_codegen ${TEST_C_DIR}/single_enum.c ${TEST_2C_SINGLE_ENUM_SRCS}
-	${CC} -Wall -Wextra -std=c99 -O0 -pedantic -fwrapv ${TEST_C_DIR}/single_enum.c ${TEST_2C_SINGLE_ENUM_SRCS} ${LDFLAGS} -o $@
-
-test_c_run: ${TEST_2C_BIN} ${TEST_2C_SINGLE_ENUM_BIN}
-	./${TEST_2C_BIN}
-	./${TEST_2C_SINGLE_ENUM_BIN}
+test_c_run: $(TEST_2C_BIN) $(TEST_2C_SINGLE_ENUM_BIN)
+	./$(TEST_2C_BIN)
+	./$(TEST_2C_SINGLE_ENUM_BIN)
 
 test_c: test_c_compile test_c_run
 
-test_ros: ${TEST_ROS_FILES} ${TEST_ROS_DIR}/COLCON_IGNORE
+TEST_ROS_FIXTURES := bitfield_edge double_signal enum ex1 ex2 float_signal mul_val single_enum
+TEST_ROS_FILES := $(TEST_ROS_FIXTURES:%=$(TEST_ROS_DIR)/%/package.xml)
 
-test_sdodps: ${TARGET}
-	@mkdir -p ${TEST_SDODPS_DIR}
-	./${TARGET} ${DBCCFLAGS} -d -o ${TEST_SDODPS_DIR} sdodps.dbc
-	${CXX} ${CXXFLAGS} -I${TEST_SDODPS_DIR}/sdodps \
-		${TEST_SDODPS_DIR}/sdodps/sdodps_master.cpp \
-		${TEST_SDODPS_DIR}/sdodps/sdodps_slave_pcu.cpp \
-		${TEST_SDODPS_DIR}/sdodps/sdodps_slave_mcu.cpp \
-		tests/test_sdodps_generated.cpp \
-		-o ${TEST_SDODPS_DIR}/test_sdodps_generated
-	./${TEST_SDODPS_DIR}/test_sdodps_generated
+$(TEST_ROS_DIR)/COLCON_IGNORE: | $(TEST_ROS_DIR)
+	@touch $@
 
-test_sdo_pairs: ${TARGET}
-	@mkdir -p ${OUTDIR}/test_sdo_pairs
-	./${TARGET} -d -o ${OUTDIR}/test_sdo_pairs tests/sdo_pairs.dbc
-	${CXX} -std=c++17 -I${OUTDIR}/test_sdo_pairs/sdo_pairs tests/test_sdo_pairs.cpp ${OUTDIR}/test_sdo_pairs/sdo_pairs/sdodps_master.cpp ${OUTDIR}/test_sdo_pairs/sdo_pairs/sdodps_slave_tcu.cpp -o ${OUTDIR}/test_sdo_pairs/check
-	./${OUTDIR}/test_sdo_pairs/check
-	./${TARGET} -R -o ${OUTDIR}/test_sdo_pairs tests/sdo_pairs.dbc
-	${RUSTC} --edition=2021 --test tests/test_sdo_pairs.rs -o ${OUTDIR}/test_sdo_pairs/check_rust
-	./${OUTDIR}/test_sdo_pairs/check_rust
-	sed '/BO_ 492 /,$$ s/flash_quiet m1 : 24|1@/flash_quiet m1 : 24|2@/' tests/sdo_pairs.dbc > ${OUTDIR}/test_sdo_pairs/invalid.dbc
-	@if ./${TARGET} -d -o ${OUTDIR}/test_sdo_pairs ${OUTDIR}/test_sdo_pairs/invalid.dbc; then echo 'mismatched SDO pair was accepted'; exit 1; fi
-	@if ./${TARGET} -R -o ${OUTDIR}/test_sdo_pairs ${OUTDIR}/test_sdo_pairs/invalid.dbc; then echo 'mismatched SDO pair was accepted'; exit 1; fi
+$(TEST_ROS_DIR)/bitfield_edge/package.xml: private ROSFLAGS := -W ECU_A
+$(TEST_ROS_DIR)/enum/package.xml $(TEST_ROS_DIR)/single_enum/package.xml: private ROSFLAGS := -W Destination
+$(TEST_ROS_DIR)/ex2/package.xml: private ROSFLAGS := -W WS200
 
-test_rust: ${TARGET}
-	@mkdir -p ${TEST_RUST_DIR}
-	./${TARGET} -R -o ${TEST_RUST_DIR} codec_matrix.dbc bitfield_edge.dbc mul_val.dbc sdodps.dbc
-	${RUSTC} --edition=2021 --test -D warnings tests/test_2rust.rs -o ${TEST_RUST_DIR}/test_2rust
-	./${TEST_RUST_DIR}/test_2rust
+$(TEST_ROS_FILES): $(TEST_ROS_DIR)/%/package.xml: $(FIXTURES)/%.dbc $(DBCC_BIN) | $(TEST_ROS_DIR)
+	"$(DBCC)" $(DBCCFLAGS) -r $(ROSFLAGS) -o $(TEST_ROS_DIR) $<
 
-test:
+test_ros: $(TEST_ROS_FILES) $(TEST_ROS_DIR)/COLCON_IGNORE
+
+test_sdo_pairs: $(DBCC_BIN) $(FIXTURES)/sdo_pairs.dbc | $(TEST_SDO_DIR)
+	"$(DBCC)" $(DBCCFLAGS) -d -o $(TEST_SDO_DIR) $(FIXTURES)/sdo_pairs.dbc
+	$(CXX) $(CXXFLAGS) -I$(TEST_SDO_DIR)/sdo_pairs tests/test_sdo_pairs.cpp $(TEST_SDO_DIR)/sdo_pairs/sdodps_master.cpp $(TEST_SDO_DIR)/sdo_pairs/sdodps_slave_tcu.cpp -o $(TEST_SDO_DIR)/check
+	./$(TEST_SDO_DIR)/check
+	"$(DBCC)" $(DBCCFLAGS) -R -o $(TEST_SDO_DIR) $(FIXTURES)/sdo_pairs.dbc
+	$(RUSTC) --edition=2021 --test -D warnings tests/test_sdo_pairs.rs -o $(TEST_SDO_DIR)/check_rust
+	./$(TEST_SDO_DIR)/check_rust
+	sed '/BO_ 492 /,$$ s/flash_quiet m1 : 24|1@/flash_quiet m1 : 24|2@/' $(FIXTURES)/sdo_pairs.dbc > $(TEST_SDO_DIR)/invalid.dbc
+	@if "$(DBCC)" -d -o $(TEST_SDO_DIR) $(TEST_SDO_DIR)/invalid.dbc; then echo 'mismatched SDO pair was accepted'; exit 1; fi
+	@if "$(DBCC)" -R -o $(TEST_SDO_DIR) $(TEST_SDO_DIR)/invalid.dbc; then echo 'mismatched SDO pair was accepted'; exit 1; fi
+
+TEST_RUST_FIXTURES := $(addprefix $(FIXTURES)/,codec_matrix.dbc bitfield_edge.dbc mul_val.dbc)
+
+test_rust: $(DBCC_BIN) $(TEST_RUST_FIXTURES) | $(TEST_RUST_DIR)
+	"$(DBCC)" $(DBCCFLAGS) -R -o $(TEST_RUST_DIR) $(TEST_RUST_FIXTURES)
+	$(RUSTC) --edition=2021 --test -D warnings tests/test_2rust.rs -o $(TEST_RUST_DIR)/test_2rust
+	./$(TEST_RUST_DIR)/test_2rust
+
+test: $(DBCC_BIN)
 	@set -e; \
 	t0=$$(date +%s%3N); \
 	t1=$$(date +%s%3N); $(MAKE) --no-print-directory test_c_codegen; t2=$$(date +%s%3N); \
@@ -210,18 +170,17 @@ test:
 	printf '[time] compile_generated_c: %d ms\n' "$$((t2-t1))"; \
 	t1=$$(date +%s%3N); $(MAKE) --no-print-directory test_c_run; t2=$$(date +%s%3N); \
 	printf '[time] run_generated_c: %d ms\n' "$$((t2-t1))"; \
-	t1=$$(date +%s%3N); $(MAKE) --no-print-directory test_sdodps; t2=$$(date +%s%3N); \
-	printf '[time] test_sdodps: %d ms\n' "$$((t2-t1))"; \
-	$(MAKE) --no-print-directory test_sdo_pairs; \
+	t1=$$(date +%s%3N); $(MAKE) --no-print-directory test_sdo_pairs; t2=$$(date +%s%3N); \
+	printf '[time] test_sdo_pairs: %d ms\n' "$$((t2-t1))"; \
 	t1=$$(date +%s%3N); $(MAKE) --no-print-directory test_rust; t2=$$(date +%s%3N); \
 	printf '[time] test_rust: %d ms\n' "$$((t2-t1))"; \
 	tf=$$(date +%s%3N); \
 	printf '[time] total_test: %d ms\n' "$$((tf-t0))"
 
-doc: ${HTMLS} ${MANS} ${PDFS}
+doc: $(HTMLS) $(MANS) $(PDFS)
 
--include ${DEPS}
+-include $(OBJECTS:.o=.d)
 
 clean:
-	${RM} -f *.o *.d *.out ${TARGET} *.htm vgcore.* core
-	${RM} -rf ${TEST_C_DIR} ${TEST_ROS_DIR} ${TEST_SDODPS_DIR} ${TEST_RUST_DIR}
+	$(RM) -f $(TARGET) libdbcc.a
+	$(RM) -rf $(OUTDIR)

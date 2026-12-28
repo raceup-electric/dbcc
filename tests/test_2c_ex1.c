@@ -1,4 +1,4 @@
-#include "../out/test_c/ex1.h"
+#include "ex1.h"
 #include "test_2c_common.h"
 
 int test_2c_ex1(void) {

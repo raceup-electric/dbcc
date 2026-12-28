@@ -1,4 +1,4 @@
-#include "../out/test_c/single_enum.h"
+#include "single_enum.h"
 #include "test_2c_common.h"
 
 int test_2c_single_enum(void) {

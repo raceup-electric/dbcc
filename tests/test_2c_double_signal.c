@@ -1,4 +1,4 @@
-#include "../out/test_c/double_signal.h"
+#include "double_signal.h"
 #include "test_2c_common.h"
 
 int test_2c_double_signal(void) {

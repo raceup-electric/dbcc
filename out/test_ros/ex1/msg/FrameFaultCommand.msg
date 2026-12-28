@@ -1,4 +1,0 @@
-std_msgs/Header header
-int32 framefaultcommandvalue
-uint32 framefaultcommandcode
-
