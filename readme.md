@@ -36,7 +36,7 @@ You should be able to type:
 
 	make
 
-`make` builds `.build/dbcc` and creates a `./dbcc` symlink for existing callers.
+`make` builds the executable at `.build/dbcc`.
 `make test` regenerates the outputs from `tests/fixtures/` under `.build/`.
 The test suite uses a C++17 compiler and `rustc` in addition to the tools above.
 
@@ -209,8 +209,8 @@ A JSON file can be generated, which is what all the cool kids use nowadays.
 Use `-R` to generate a dependency-free Rust module:
 
 ```sh
-mkdir -p gen
-./dbcc -R -o gen network.dbc
+mkdir -p .build/gen
+./.build/dbcc -R -o .build/gen network.dbc
 ```
 
 The generated `network.rs` contains:

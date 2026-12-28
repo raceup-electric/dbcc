@@ -16,12 +16,8 @@ TEST_SDODPS_DIR := $(OUTDIR)/test_sdodps
 SOURCES := $(wildcard *.c)
 OBJECTS := $(SOURCES:%.c=$(OBJDIR)/%.o)
 CFLAGS  += -MMD -MP
-TARGET  := dbcc
-DBCC_BIN := $(TARGET)
-ifeq ($(TARGET),dbcc)
-DBCC_BIN := $(OUTDIR)/dbcc
-endif
-DBCC := $(abspath $(DBCC_BIN))
+TARGET  := $(OUTDIR)/dbcc
+DBCC := $(abspath $(TARGET))
 
 MDS     := $(notdir $(wildcard *.md docs/*.md))
 HTMLS   := $(MDS:%.md=$(DOCDIR)/%.html)
@@ -59,28 +55,28 @@ $(OUTDIR)/libdbcc.a: $(OBJECTS)
 	ar rcs $@ $^
 	ranlib $@
 
+.PHONY: libdbcc.a
 libdbcc.a: $(OUTDIR)/libdbcc.a
-	ln -sf $< $@
 
-$(DBCC_BIN): $(OBJECTS)
+$(TARGET): $(OBJECTS)
 	$(CC) $(CFLAGS) $^ $(LDFLAGS) -o $@
 
-ifeq ($(TARGET),dbcc)
-dbcc: $(DBCC_BIN)
-	ln -sf $< $@
+ifneq ($(TARGET),dbcc)
+.PHONY: dbcc
+dbcc: $(TARGET)
 endif
 
-$(OUTDIR)/%.c $(OUTDIR)/%.h: $(FIXTURES)/%.dbc $(DBCC_BIN) | $(OUTDIR)
+$(OUTDIR)/%.c $(OUTDIR)/%.h: $(FIXTURES)/%.dbc $(TARGET) | $(OUTDIR)
 	"$(DBCC)" $(DBCCFLAGS) -o $(OUTDIR) $<
 
-$(OUTDIR)/%.xml: $(FIXTURES)/%.dbc $(DBCC_BIN) docs/dbcc.xsd | $(OUTDIR)
+$(OUTDIR)/%.xml: $(FIXTURES)/%.dbc $(TARGET) docs/dbcc.xsd | $(OUTDIR)
 	"$(DBCC)" $(DBCCFLAGS) -x -o $(OUTDIR) $<
 	xmllint --noout --schema docs/dbcc.xsd $@
 
-$(OUTDIR)/%.csv: $(FIXTURES)/%.dbc $(DBCC_BIN) | $(OUTDIR)
+$(OUTDIR)/%.csv: $(FIXTURES)/%.dbc $(TARGET) | $(OUTDIR)
 	"$(DBCC)" $(DBCCFLAGS) -C -o $(OUTDIR) $<
 
-$(OUTDIR)/%.json: $(FIXTURES)/%.dbc $(DBCC_BIN) | $(OUTDIR)
+$(OUTDIR)/%.json: $(FIXTURES)/%.dbc $(TARGET) | $(OUTDIR)
 	"$(DBCC)" $(DBCCFLAGS) -j -o $(OUTDIR) $<
 
 $(OUTDIR)/%.xhtml: $(OUTDIR)/%.xml docs/dbcc.xslt
@@ -88,7 +84,7 @@ $(OUTDIR)/%.xhtml: $(OUTDIR)/%.xml docs/dbcc.xslt
 
 run: $(XMLS) $(CODECS) $(CODECS:.c=.h) $(XHTMLS)
 
-$(TEST_C_DIR)/%.c $(TEST_C_DIR)/%.h: $(FIXTURES)/%.dbc $(DBCC_BIN) | $(TEST_C_DIR)
+$(TEST_C_DIR)/%.c $(TEST_C_DIR)/%.h: $(FIXTURES)/%.dbc $(TARGET) | $(TEST_C_DIR)
 	"$(DBCC)" $(DBCCFLAGS) -f mMso -o $(TEST_C_DIR) $<
 
 TEST_C_FILES := $(DBCS:%.dbc=$(TEST_C_DIR)/%.c)
@@ -136,12 +132,12 @@ $(TEST_ROS_DIR)/bitfield_edge/package.xml: private ROSFLAGS := -W ECU_A
 $(TEST_ROS_DIR)/enum/package.xml $(TEST_ROS_DIR)/single_enum/package.xml: private ROSFLAGS := -W Destination
 $(TEST_ROS_DIR)/ex2/package.xml: private ROSFLAGS := -W WS200
 
-$(TEST_ROS_FILES): $(TEST_ROS_DIR)/%/package.xml: $(FIXTURES)/%.dbc $(DBCC_BIN) | $(TEST_ROS_DIR)
+$(TEST_ROS_FILES): $(TEST_ROS_DIR)/%/package.xml: $(FIXTURES)/%.dbc $(TARGET) | $(TEST_ROS_DIR)
 	"$(DBCC)" $(DBCCFLAGS) -r $(ROSFLAGS) -o $(TEST_ROS_DIR) $<
 
 test_ros: $(TEST_ROS_FILES) $(TEST_ROS_DIR)/COLCON_IGNORE
 
-test_sdodps: $(DBCC_BIN) $(FIXTURES)/sdodps.dbc | $(TEST_SDODPS_DIR)
+test_sdodps: $(TARGET) $(FIXTURES)/sdodps.dbc | $(TEST_SDODPS_DIR)
 	"$(DBCC)" $(DBCCFLAGS) -d -o $(TEST_SDODPS_DIR) $(FIXTURES)/sdodps.dbc
 	$(CXX) $(CXXFLAGS) -I$(TEST_SDODPS_DIR)/sdodps tests/test_sdodps.cpp $(TEST_SDODPS_DIR)/sdodps/sdodps_master.cpp $(TEST_SDODPS_DIR)/sdodps/sdodps_slave_tcu.cpp -o $(TEST_SDODPS_DIR)/test_sdodps_cpp
 	./$(TEST_SDODPS_DIR)/test_sdodps_cpp
@@ -154,12 +150,12 @@ test_sdodps: $(DBCC_BIN) $(FIXTURES)/sdodps.dbc | $(TEST_SDODPS_DIR)
 
 TEST_RUST_FIXTURES := $(addprefix $(FIXTURES)/,codec_matrix.dbc bitfield_edge.dbc mul_val.dbc)
 
-test_rust: $(DBCC_BIN) $(TEST_RUST_FIXTURES) | $(TEST_RUST_DIR)
+test_rust: $(TARGET) $(TEST_RUST_FIXTURES) | $(TEST_RUST_DIR)
 	"$(DBCC)" $(DBCCFLAGS) -R -o $(TEST_RUST_DIR) $(TEST_RUST_FIXTURES)
 	$(RUSTC) --edition=2021 --test -D warnings tests/test_2rust.rs -o $(TEST_RUST_DIR)/test_2rust
 	./$(TEST_RUST_DIR)/test_2rust
 
-test: $(DBCC_BIN)
+test: $(TARGET)
 	@set -e; \
 	t0=$$(date +%s%3N); \
 	t1=$$(date +%s%3N); $(MAKE) --no-print-directory test_c_codegen; t2=$$(date +%s%3N); \
@@ -182,5 +178,5 @@ doc: $(HTMLS) $(MANS) $(PDFS)
 -include $(OBJECTS:.o=.d)
 
 clean:
-	$(RM) -f $(TARGET) libdbcc.a
+	$(RM) -f $(TARGET)
 	$(RM) -rf $(OUTDIR)
