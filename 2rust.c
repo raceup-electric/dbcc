@@ -4,12 +4,13 @@
  * @license MIT
  */
 #include "2rust.h"
-#include "sdo_pairs.h"
+#include "2sdodps.h"
 #include "util.h"
 
 #include <assert.h>
 #include <ctype.h>
 #include <inttypes.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1110,9 +1111,8 @@ static bool valid_sdo_message(can_msg_t *msg)
 	return true;
 }
 
-static bool has_valid_sdo(const dbc_t *dbc)
+static bool has_sdo_slaves(const dbc_t *dbc)
 {
-	if (sdo_broadcast) return true;
 	for (size_t i = 0; i < dbc->message_count; i++)
 		if (valid_sdo_message(dbc->messages[i]))
 			return true;
@@ -1231,58 +1231,66 @@ static void emit_sdo_raw_helpers(FILE *o, can_msg_t *msg)
 		signal_t *sig = find_mux_value(msg, item->value);
 		char *name = rust_snake(item->name);
 		char *api = sdo_api_type(sig);
-		fprintf(o, "fn sdo_decode_%s_%s(payload: u64) -> %s {\n",
-			board, name, api);
-		fprintf(o, "    let raw = dbcc_extract(payload, 24, %u, false);\n",
-			sig->bit_length);
-		if (sig->is_floating && sig->bit_length == 32u) {
-			fputs("    let value = f32::from_bits(raw as u32);\n", o);
-		} else if (sig->is_floating && sig->bit_length == 64u) {
-			fputs("    let value = f64::from_bits(raw);\n", o);
-		} else if (sig->is_signed) {
-			if (sig->bit_length < 64u)
-				fprintf(o,
-					"    let value = if raw & (1u64 << %u) != 0 { (raw | !dbcc_mask(%u)) as i64 } else { raw as i64 };\n",
-					sig->bit_length - 1u, sig->bit_length);
-			else
-				fputs("    let value = raw as i64;\n", o);
-			fprintf(o, "    let value = value as %s;\n", api);
-		} else {
-			fprintf(o, "    let value = raw as %s;\n", api);
-		}
-		if (sig->scaling != 1.0)
-			fprintf(o, "    let value = value * %.17g_%s;\n", sig->scaling, api);
-		if (sig->offset != 0.0)
-			fprintf(o, "    let value = value + %.17g_%s;\n", sig->offset, api);
-		fputs("    value\n}\n\n", o);
+		const bool scaled = sig->scaling != 1.0 || sig->offset != 0.0;
+		const char *wire_type = sig->is_floating ? api : (sig->is_signed ? "i64" : "u64");
+		if (sig->scaling == 0.0)
+			error("invalid scaling factor (fix your DBC file)");
+		fprintf(o, "fn sdo_wire_%s_%s(raw: u64) -> %s {\n", board, name, wire_type);
+		if (sig->is_floating && sig->bit_length == 32u)
+			fputs("    f32::from_bits(raw as u32)\n", o);
+		else if (sig->is_floating)
+			fputs("    f64::from_bits(raw)\n", o);
+		else if (sig->is_signed && sig->bit_length < 64u)
+			fprintf(o, "    if raw & (1u64 << %u) != 0 { (raw | !dbcc_mask(%u)) as i64 } else { raw as i64 }\n",
+				sig->bit_length - 1u, sig->bit_length);
+		else if (sig->is_signed)
+			fputs("    raw as i64\n", o);
+		else
+			fputs("    raw\n", o);
+		fprintf(o, "}\n\nfn sdo_decode_%s_%s(payload: u64) -> %s {\n", board, name, api);
+		fprintf(o, "    let wire = sdo_wire_%s_%s(dbcc_extract(payload, 24, %u, false));\n",
+			board, name, sig->bit_length);
+		if (scaled)
+			fprintf(o, "    ((wire as f64) * %.17g_f64 + %.17g_f64) as %s\n", sig->scaling, sig->offset, api);
+		else
+			fprintf(o, "    wire as %s\n", api);
+		fputs("}\n\n", o);
 
-		fprintf(o, "fn sdo_encode_%s_%s(value: %s) -> u64 {\n",
-			board, name, api);
+		double minimum, maximum;
+		if (sdo_write_bounds(sig, &minimum, &maximum))
+			fprintf(o, "fn sdo_valid_%s_%s(raw: u64) -> bool {\n"
+				"    let wire = sdo_wire_%s_%s(raw) as f64;\n"
+				"    wire >= %.17g_f64 && wire <= %.17g_f64\n}\n\n",
+				board, name, board, name, minimum, maximum);
+		else if (sig->is_floating)
+			fprintf(o, "fn sdo_valid_%s_%s(raw: u64) -> bool { sdo_wire_%s_%s(raw).is_finite() }\n\n",
+				board, name, board, name);
+		else
+			fprintf(o, "fn sdo_valid_%s_%s(_raw: u64) -> bool { true }\n\n", board, name);
+
+		fprintf(o, "fn sdo_encode_%s_%s(value: %s) -> Option<u64> {\n", board, name, api);
 		if (sig->is_floating) {
-			fprintf(o, "    let %swire = value;\n",
-				(sig->offset != 0.0 || sig->scaling != 1.0) ? "mut " : "");
-			if (sig->offset != 0.0)
-				fprintf(o, "    wire -= %.17g_%s;\n", sig->offset, api);
-			if (sig->scaling != 1.0)
-				fprintf(o, "    wire /= %.17g_%s;\n", sig->scaling, api);
-			if (sig->bit_length == 32u)
-				fputs("    wire.to_bits() as u64\n", o);
-			else
-				fputs("    wire.to_bits()\n", o);
-		} else if (sig->scaling != 1.0 || sig->offset != 0.0) {
-			fputs("    let mut wire = value as f64;\n", o);
-			if (sig->offset != 0.0)
-				fprintf(o, "    wire -= %.17g_f64;\n", sig->offset);
-			if (sig->scaling != 1.0)
-				fprintf(o, "    wire /= %.17g_f64;\n", sig->scaling);
-			if (sig->is_signed)
-				fputs("    (wire.round() as i64) as u64\n", o);
-			else
-				fputs("    wire.round() as u64\n", o);
-		} else if (sig->is_signed) {
-			fputs("    (value as i64) as u64\n", o);
+			fprintf(o, "    let wire = (((value as f64) - %.17g_f64) / %.17g_f64) as %s;\n"
+				"    if !wire.is_finite() { return None; }\n"
+				"    Some(wire.to_bits() as u64)\n", sig->offset, sig->scaling, api);
+		} else if (scaled) {
+			const double upper = ldexp(1.0, sig->bit_length - sig->is_signed);
+			fprintf(o, "    let wire = (((value as f64) - %.17g_f64) / %.17g_f64).round();\n"
+				"    if !(wire >= %.17g_f64 && wire < %.17g_f64) { return None; }\n"
+				"    Some((wire as %s) as u64 & dbcc_mask(%u))\n",
+				sig->offset, sig->scaling, sig->is_signed ? -upper : 0.0, upper,
+				wire_type, sig->bit_length);
 		} else {
-			fputs("    value as u64\n", o);
+			if (sig->bit_length != 8u && sig->bit_length != 16u &&
+			    sig->bit_length != 32u && sig->bit_length < 64u) {
+				const uint64_t upper = UINT64_C(1) << (sig->bit_length - sig->is_signed);
+				if (sig->is_signed)
+					fprintf(o, "    if (value as i64) < -%" PRIu64 " || (value as i64) >= %" PRIu64 " { return None; }\n",
+						upper, upper);
+				else
+					fprintf(o, "    if (value as u64) >= %" PRIu64 " { return None; }\n", upper);
+			}
+			fprintf(o, "    Some((value as u64) & dbcc_mask(%u))\n", sig->bit_length);
 		}
 		fputs("}\n\n", o);
 		free(api);
@@ -1367,7 +1375,8 @@ static void emit_sdo_master_board_methods(FILE *o, can_msg_t *msg)
 		char *api = sdo_api_type(sig);
 		fprintf(o,
 			"    pub fn set_%s_%s(&mut self, value: %s) -> bool {\n"
-			"        self.send(CAN_ID_%s, SdoOpcode::SetReq, %uu16, sdo_encode_%s_%s(value), %uu32)\n"
+			"        let Some(raw) = sdo_encode_%s_%s(value) else { return false; };\n"
+			"        sdo_valid_%s_%s(raw) && self.send(CAN_ID_%s, SdoOpcode::SetReq, %uu16, raw, %uu32)\n"
 			"    }\n\n"
 			"    /// Non-destructive getter for the latest received value.\n"
 			"    pub fn get_%s_%s(&self) -> Option<%s> {\n"
@@ -1379,8 +1388,8 @@ static void emit_sdo_master_board_methods(FILE *o, can_msg_t *msg)
 			"        self.%s.has_new_%s = false;\n"
 			"        Some(value)\n"
 			"    }\n\n",
-			board_snake, name, api, msg_upper, item->value,
-			board_snake, name, sig->bit_length,
+			board_snake, name, api, board_snake, name,
+			board_snake, name, msg_upper, item->value, sig->bit_length,
 			board_snake, name, api,
 			item->value == 0u ? "false" : "true", board_snake,
 			board_snake, name, board_snake, name,
@@ -1585,22 +1594,16 @@ static void emit_sdo_slave_board(FILE *o, can_msg_t *msg)
 			name, api, name, name, name,
 			name, api, name, name, name,
 			name, api, name, name, api);
-		if (sig->minimum != sig->maximum)
-			fprintf(o,
-				"        if (value as f64) < %.17g_f64 || (value as f64) > %.17g_f64 { return SdoStatus::OutOfRange; }\n",
-				sig->minimum, sig->maximum);
 		fprintf(o,
-			"        match self.%s_writer { Some(writer) if writer(value) => SdoStatus::Ok, Some(_) => SdoStatus::NoValue, None => SdoStatus::ReadOnly }\n"
+			"        let Some(raw) = sdo_encode_%s_%s(value) else { return SdoStatus::OutOfRange; };\n"
+			"        if !sdo_valid_%s_%s(raw) { return SdoStatus::OutOfRange; }\n"
+			"        sdo_write(self.%s_writer, value)\n"
 			"    }\n\n",
-			name);
+			snake, name, snake, name, name);
 		free(api);
 		free(name);
 	}
 
-	/*
-	 * SdoStatus::OutOfRange is emitted below by replacing the common enum;
-	 * keeping the wire opcode distinction makes GET/SET diagnostics useful.
-	 */
 	fprintf(o,
 		"    fn send_response(&self, opcode: SdoOpcode, var: %sVar, raw: u64) -> bool {\n"
 		"        let Some(tx) = self.tx else { return false; };\n"
@@ -1615,9 +1618,9 @@ static void emit_sdo_slave_board(FILE *o, can_msg_t *msg)
 		char *variant = rust_pascal(item->name);
 		char *name = rust_snake(item->name);
 		fprintf(o,
-			"            %sVar::%s => match self.get_%s() {\n"
-			"                Ok(value) => self.send_response(SdoOpcode::Response, var, sdo_encode_%s_%s(value)),\n"
-			"                Err(_) => self.send_response(SdoOpcode::Error, var, 0),\n"
+			"            %sVar::%s => match self.get_%s().ok().and_then(sdo_encode_%s_%s) {\n"
+			"                Some(raw) => self.send_response(SdoOpcode::Response, var, raw),\n"
+			"                None => self.send_response(SdoOpcode::Error, var, 0),\n"
 			"            },\n",
 			board, variant, name, snake, name);
 		free(name);
@@ -1635,13 +1638,22 @@ static void emit_sdo_slave_board(FILE *o, can_msg_t *msg)
 		char *name = rust_snake(item->name);
 		fprintf(o,
 			"            %sVar::%s => {\n"
+			"                let raw = dbcc_extract(payload, 24, var.bit_length(), false);\n"
+			"                if !sdo_valid_%s_%s(raw) { return self.send_response(SdoOpcode::ErrOutOfRange, var, 0); }\n"
 			"                let value = sdo_decode_%s_%s(payload);\n"
-			"                let status = self.set_%s(value);\n"
-			"                let opcode = match status { SdoStatus::Ok => SdoOpcode::Response, SdoStatus::ReadOnly => SdoOpcode::ErrWriteReadOnly, SdoStatus::OutOfRange => SdoOpcode::ErrOutOfRange, _ => SdoOpcode::Error };\n"
-			"                let stored = self.get_%s().unwrap_or(value);\n"
-			"                self.send_response(opcode, var, if status == SdoStatus::Ok { sdo_encode_%s_%s(stored) } else { 0 })\n"
-			"            }\n",
-			board, variant, snake, name, name, name, snake, name);
+			"                match sdo_write(self.%s_writer, value) {\n"
+			"                    SdoStatus::Ok => {\n"
+			"                        let stored = self.get_%s().map_or(Some(raw), sdo_encode_%s_%s);\n"
+			"                        match stored {\n"
+			"                            Some(raw) => self.send_response(SdoOpcode::Response, var, raw),\n"
+			"                            None => self.send_response(SdoOpcode::Error, var, 0),\n"
+			"                        }\n"
+			"                    }\n"
+			"                    SdoStatus::ReadOnly => self.send_response(SdoOpcode::ErrWriteReadOnly, var, 0),\n"
+			"                    _ => self.send_response(SdoOpcode::Error, var, 0),\n"
+			"                }\n"
+			"            },\n",
+			board, variant, snake, name, snake, name, name, name, snake, name);
 		free(name);
 		free(variant);
 	}
@@ -1680,9 +1692,15 @@ static void emit_sdo_slaves(FILE *o, const dbc_t *dbc)
 
 static void emit_sdo(FILE *o, const dbc_t *dbc)
 {
-	if (!has_valid_sdo(dbc))
+	const bool has_slaves = has_sdo_slaves(dbc);
+	if (!sdo_broadcast && !has_slaves)
 		return;
 	emit_sdo_common(o);
+	if (has_slaves)
+		fputs(
+			"fn sdo_write<T: Copy>(writer: Option<fn(T) -> bool>, value: T) -> SdoStatus {\n"
+			"    match writer { Some(write) if write(value) => SdoStatus::Ok, Some(_) => SdoStatus::NoValue, None => SdoStatus::ReadOnly }\n"
+			"}\n\n", o);
 	if (sdo_broadcast) {
 		for (size_t i = 0; i < dbc->message_count; ++i) {
 			can_msg_t *msg = dbc->messages[i];

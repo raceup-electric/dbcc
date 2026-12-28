@@ -2,13 +2,14 @@
  * @copyright SUBLEQ LTD. (2025)
  * @license MIT */
 #include "2sdodps.h"
-#include "sdo_pairs.h"
 #include "util.h"
 #include <assert.h>
 #include <stdbool.h>
 #include <ctype.h>
 #include <errno.h>
+#include <float.h>
 #include <inttypes.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -20,6 +21,142 @@
 
 static dbc_t *sdo_database;
 static can_msg_t *sdo_broadcast;
+
+const char *sdo_pair_key(const can_msg_t *msg)
+{
+	if (!strncmp(msg->name, "SDO_MASTER_", 11)) return msg->name + 11;
+	if (!strncmp(msg->name, "SDO_SLAVE_", 10)) return msg->name + 10;
+	return NULL;
+}
+
+const can_msg_t *sdo_pair_response(const dbc_t *dbc, const can_msg_t *master)
+{
+	const char *key = sdo_pair_key(master);
+	if (!key) return master; /* Legacy same-ID layouts. */
+	for (size_t i = 0; i < dbc->message_count; ++i) {
+		const can_msg_t *m = dbc->messages[i];
+		if (!strncmp(m->name, "SDO_SLAVE_", 10) && !strcmp(m->name + 10, key))
+			return m;
+	}
+	return NULL;
+}
+
+/* Only board-level pairs exposing flash_quiet participate in the mask.
+ * The protocol assigns bits in ascending master CAN-ID order. */
+bool sdo_is_quiet_board(const can_msg_t *msg)
+{
+	if (strncmp(msg->name, "SDO_MASTER_", 11) || !strcmp(msg->name, "SDO_MASTER_ALL"))
+		return false;
+	for (size_t i = 0; i < msg->signal_count; ++i)
+		if (!strcmp(msg->sigs[i]->name, "flash_quiet")) return true;
+	return false;
+}
+
+size_t sdo_quiet_bit(const dbc_t *dbc, const can_msg_t *msg)
+{
+	size_t bit = 0;
+	for (size_t i = 0; i < dbc->message_count; ++i)
+		if (sdo_is_quiet_board(dbc->messages[i]) && dbc->messages[i]->id < msg->id)
+			++bit;
+	return bit;
+}
+
+static bool sdo_same_values(const val_list_t *a, const val_list_t *b)
+{
+	if (!a || !b) return a == b;
+	if (a->is_val_table_reference != b->is_val_table_reference ||
+	    a->val_list_item_count != b->val_list_item_count) return false;
+	if ((a->val_table_name == NULL) != (b->val_table_name == NULL)) return false;
+	if (a->val_table_name && strcmp(a->val_table_name, b->val_table_name)) return false;
+	for (size_t i = 0; i < a->val_list_item_count; ++i)
+		if (a->val_list_items[i]->value != b->val_list_items[i]->value ||
+		    strcmp(a->val_list_items[i]->name, b->val_list_items[i]->name)) return false;
+	return true;
+}
+
+static bool sdo_same_layout(const can_msg_t *a, const can_msg_t *b)
+{
+	if (a->dlc != b->dlc || a->signal_count != b->signal_count) return false;
+	for (size_t i = 0; i < a->signal_count; ++i) {
+		const signal_t *x = a->sigs[i], *y = b->sigs[i];
+		if (strcmp(x->name, y->name) || x->start_bit != y->start_bit ||
+		    x->bit_length != y->bit_length || x->endianess != y->endianess ||
+		    x->is_signed != y->is_signed || x->sigval != y->sigval ||
+		    x->scaling != y->scaling || x->offset != y->offset ||
+		    x->minimum != y->minimum || x->maximum != y->maximum ||
+		    strcmp(x->units ? x->units : "", y->units ? y->units : "") ||
+		    x->is_multiplexor != y->is_multiplexor ||
+		    x->is_multiplexed != y->is_multiplexed || x->switchval != y->switchval ||
+		    !sdo_same_values(x->val_list, y->val_list)) return false;
+	}
+	return true;
+}
+
+bool sdo_validate_pairs(const dbc_t *dbc)
+{
+	for (size_t i = 0; i < dbc->message_count; ++i) {
+		can_msg_t *m = dbc->messages[i];
+		const char *key = sdo_pair_key(m);
+		if (!key) continue;
+		if (!*key || (!strcmp(key, "ALL") && strncmp(m->name, "SDO_MASTER_", 11))) return false;
+		if (sdo_is_quiet_board(m) && sdo_quiet_bit(dbc, m) >= 32) return false;
+		for (size_t j = 0; j < dbc->message_count; ++j) {
+			if (j == i) continue;
+			can_msg_t *n = dbc->messages[j];
+			if (n->id == m->id || !strcmp(n->name, m->name)) return false;
+		}
+		if (!strcmp(key, "ALL")) {
+			bool found = false;
+			for (size_t j = 0; j < m->signal_count; ++j) {
+				const signal_t *sig = m->sigs[j];
+				if (!strcmp(sig->name, "flash_quiet_mask") && sig->is_multiplexed &&
+				    sig->switchval == 1 && sig->start_bit == 24 && sig->bit_length == 32 &&
+				    sig->endianess == endianess_intel_e && !sig->is_signed &&
+				    sig->scaling == 1.0 && sig->offset == 0.0) found = true;
+			}
+			if (!found || m->dlc != 7) return false;
+			continue;
+		}
+		if (!strncmp(m->name, "SDO_MASTER_", 11)) {
+			const can_msg_t *slave = sdo_pair_response(dbc, m);
+			if (!slave || !sdo_same_layout(m, slave)) return false;
+		} else {
+			bool found = false;
+			for (size_t j = 0; j < dbc->message_count; ++j) {
+				can_msg_t *n = dbc->messages[j];
+				if (!strncmp(n->name, "SDO_MASTER_", 11) && !strcmp(n->name + 11, key)) found = true;
+			}
+			if (!found) return false;
+		}
+	}
+	return true;
+}
+
+/* Express both DBC endpoints in wire units before checking incoming writes. */
+bool sdo_write_bounds(const signal_t *sig, double *minimum, double *maximum)
+{
+	if (sig->minimum == sig->maximum)
+		return false;
+
+	const double first = (sig->minimum - sig->offset) / sig->scaling;
+	const double second = (sig->maximum - sig->offset) / sig->scaling;
+	*minimum = fmin(first, second);
+	*maximum = fmax(first, second);
+	if (sig->is_floating || sig->sigval == 1u || sig->sigval == 2u) {
+		if (sig->bit_length == 32u) {
+			*minimum = (float)*minimum;
+			*maximum = (float)*maximum;
+		}
+	} else {
+		/* Preserve grid-aligned endpoints across decimal-to-binary conversion. */
+		const double offset = fabs(sig->offset / sig->scaling);
+		const double lower_slack = fmin(0.25, 4.0 * DBL_EPSILON * (fabs(*minimum) + offset));
+		const double upper_slack = fmin(0.25, 4.0 * DBL_EPSILON * (fabs(*maximum) + offset));
+		*minimum = ceil(*minimum - lower_slack);
+		*maximum = floor(*maximum + upper_slack);
+	}
+	return true;
+}
 
 static bool check_opcode_valtable(dbc_t *dbc)
 {
@@ -392,16 +529,6 @@ static const char *signal_api_type(signal_t *sig)
 	return determine_type(sig->bit_length, sig->is_signed, signal_is_floating(sig));
 }
 
-static const char *signal_wire_type(signal_t *sig)
-{
-	assert(sig);
-	if (signal_is_floating(sig))
-		return determine_type(sig->bit_length, false, true);
-	if (sig->scaling != 1.0 || sig->offset != 0.0)
-		return "float";
-	return determine_type(sig->bit_length, sig->is_signed, false);
-}
-
 static const char *callback_type_prefix(signal_t *sig)
 {
 	const char *type = signal_api_type(sig);
@@ -541,87 +668,77 @@ static void emit_cpp_common_helpers(FILE *o)
 
 static void emit_signal_decode_helper(FILE *o, const char *board_file, signal_t *sig)
 {
-	assert(o);
-	assert(board_file);
-	assert(sig);
-	assert(sig->name);
 	const char *type = signal_api_type(sig);
 	const bool floating = signal_is_floating(sig);
+	const char *wire_type = floating ? "float" : (sig->is_signed ? "std::int64_t" : "std::uint64_t");
 	char *name = sanitize_identifier(sig->name, false);
-	fprintf(o, "static %s sdodps_decode_%s_%s(std::uint64_t payload) {\n", type, board_file, name);
-	fprintf(o, "\tstd::uint64_t x = sdodps_get_bits(payload, 24u, %uu);\n", sig->bit_length);
+	fprintf(o, "static %s sdodps_wire_%s_%s(std::uint64_t raw) {\n", wire_type, board_file, name);
 	if (floating) {
-		fprintf(o,
-			"\tstd::uint32_t raw = static_cast<std::uint32_t>(x);\n"
-			"\tfloat unpacked;\n"
-			"\tstd::memcpy(&unpacked, &raw, sizeof(unpacked));\n");
-		fprintf(o, "\t%s value = static_cast<%s>(unpacked);\n", type, type);
+		fputs("\tconst auto bits = static_cast<std::uint32_t>(raw);\n"
+		      "\tfloat value;\n\tstd::memcpy(&value, &bits, sizeof(value));\n\treturn value;\n", o);
 	} else if (sig->is_signed) {
-		if (sig->bit_length < 64u) {
-			fprintf(o,
-				"\tif ((x & (1ULL << %uu)) != 0uLL)\n"
-				"\t\tx |= ~sdodps_mask(%uu);\n",
+		if (sig->bit_length < 64u)
+			fprintf(o, "\tif (raw & (1ULL << %uu)) raw |= ~sdodps_mask(%uu);\n",
 				sig->bit_length - 1u, sig->bit_length);
-		}
-		fprintf(o, "\t%s value = static_cast<%s>(static_cast<std::int64_t>(x));\n", type, type);
+		fputs("\treturn static_cast<std::int64_t>(raw);\n", o);
 	} else {
-		fprintf(o, "\t%s value = static_cast<%s>(x);\n", type, type);
+		fputs("\treturn raw;\n", o);
 	}
-	if (sig->scaling == 0.0)
-		error("invalid scaling factor (fix your DBC file)");
-	if (sig->scaling != 1.0)
-		fprintf(o, "\tvalue *= %g;\n", sig->scaling);
-	if (sig->offset != 0.0)
-		fprintf(o, "\tvalue += %g;\n", sig->offset);
-	fprintf(o, "\treturn value;\n}\n\n");
+	fprintf(o, "}\n\nstatic %s sdodps_decode_%s_%s(std::uint64_t payload) {\n", type, board_file, name);
+	fprintf(o, "\tconst auto wire = sdodps_wire_%s_%s(sdodps_get_bits(payload, 24u, %uu));\n",
+		board_file, name, sig->bit_length);
+	if (sig->scaling != 1.0 || sig->offset != 0.0)
+		fprintf(o, "\treturn static_cast<%s>(static_cast<double>(wire) * %.17g + %.17g);\n",
+			type, sig->scaling, sig->offset);
+	else
+		fprintf(o, "\treturn static_cast<%s>(wire);\n", type);
+	fputs("}\n\n", o);
+
+	double minimum, maximum;
+	fprintf(o, "static bool sdodps_valid_%s_%s(std::uint64_t raw) {\n", board_file, name);
+	if (sdo_write_bounds(sig, &minimum, &maximum))
+		fprintf(o, "\tconst double wire = static_cast<double>(sdodps_wire_%s_%s(raw));\n"
+			"\treturn wire >= %.17g && wire <= %.17g;\n", board_file, name, minimum, maximum);
+	else if (floating)
+		fprintf(o, "\treturn std::isfinite(sdodps_wire_%s_%s(raw));\n", board_file, name);
+	else
+		fputs("\t(void)raw;\n\treturn true;\n", o);
+	fputs("}\n\n", o);
 	free(name);
 }
 
 static void emit_signal_encode_helper(FILE *o, const char *board_file, signal_t *sig)
 {
-	assert(o);
-	assert(board_file);
-	assert(sig);
-	assert(sig->name);
 	const char *type = signal_api_type(sig);
-	const char *wire_type = signal_wire_type(sig);
-	const bool floating = signal_is_floating(sig);
+	const bool scaled = sig->scaling != 1.0 || sig->offset != 0.0;
 	char *name = sanitize_identifier(sig->name, false);
-	fprintf(o, "static std::uint64_t sdodps_encode_%s_%s(%s in) {\n", board_file, name, type);
-	if (floating || sig->offset != 0.0 || sig->scaling != 1.0)
-		fprintf(o, "\t%s wire = static_cast<%s>(in);\n", wire_type, wire_type);
-	if (sig->offset != 0.0)
-		fprintf(o, "\twire += %g;\n", -1.0 * sig->offset);
 	if (sig->scaling == 0.0)
 		error("invalid scaling factor (fix your DBC file)");
-	if (sig->scaling != 1.0)
-		fprintf(o, "\twire *= %g;\n", 1.0 / sig->scaling);
-	if (floating) {
-		if (sig->bit_length == 32u) {
-			fprintf(o,
-				"\tstd::uint32_t raw;\n"
-				"\tstd::memcpy(&raw, &wire, sizeof(raw));\n"
-				"\treturn static_cast<std::uint64_t>(raw) & sdodps_mask(%uu);\n",
-				sig->bit_length);
-		} else {
-			fprintf(o,
-				"\tstd::uint64_t raw;\n"
-				"\tstd::memcpy(&raw, &wire, sizeof(raw));\n"
-				"\treturn raw & sdodps_mask(%uu);\n",
-				sig->bit_length);
-		}
-	} else if (sig->is_signed) {
-		if (sig->offset != 0.0 || sig->scaling != 1.0)
-			fprintf(o, "\treturn static_cast<std::uint64_t>(static_cast<std::int64_t>(wire)) & sdodps_mask(%uu);\n", sig->bit_length);
-		else
-			fprintf(o, "\treturn static_cast<std::uint64_t>(static_cast<std::int64_t>(in)) & sdodps_mask(%uu);\n", sig->bit_length);
+	fprintf(o, "static bool sdodps_encode_%s_%s(%s value, std::uint64_t &raw) {\n", board_file, name, type);
+	if (signal_is_floating(sig)) {
+		fprintf(o, "\tconst float wire = static_cast<float>((static_cast<double>(value) - %.17g) / %.17g);\n",
+			sig->offset, sig->scaling);
+		fputs("\tif (!std::isfinite(wire)) return false;\n"
+		      "\tstd::uint32_t bits;\n\tstd::memcpy(&bits, &wire, sizeof(bits));\n\traw = bits;\n", o);
+	} else if (scaled) {
+		const double upper = ldexp(1.0, sig->bit_length - sig->is_signed);
+		fprintf(o, "\tconst double wire = std::round((static_cast<double>(value) - %.17g) / %.17g);\n"
+			"\tif (!(wire >= %.17g && wire < %.17g)) return false;\n",
+			sig->offset, sig->scaling, sig->is_signed ? -upper : 0.0, upper);
+		fprintf(o, "\traw = static_cast<std::uint64_t>(static_cast<%s>(wire)) & sdodps_mask(%uu);\n",
+			sig->is_signed ? "std::int64_t" : "std::uint64_t", sig->bit_length);
 	} else {
-		if (sig->offset != 0.0 || sig->scaling != 1.0)
-			fprintf(o, "\treturn static_cast<std::uint64_t>(wire) & sdodps_mask(%uu);\n", sig->bit_length);
-		else
-			fprintf(o, "\treturn static_cast<std::uint64_t>(in) & sdodps_mask(%uu);\n", sig->bit_length);
+		if (sig->bit_length != 8u && sig->bit_length != 16u &&
+		    sig->bit_length != 32u && sig->bit_length < 64u) {
+			const uint64_t upper = UINT64_C(1) << (sig->bit_length - sig->is_signed);
+			if (sig->is_signed)
+				fprintf(o, "\tif (value < -%" PRIu64 "LL || value >= %" PRIu64 "LL) return false;\n", upper, upper);
+			else
+				fprintf(o, "\tif (value >= %" PRIu64 "ULL) return false;\n", upper);
+		}
+		fprintf(o, "\traw = static_cast<std::uint64_t>(value) & sdodps_mask(%uu);\n", sig->bit_length);
 	}
-	fprintf(o, "}\n\n");
+	fputs("\treturn true;\n}\n\n", o);
 	free(name);
 }
 
@@ -651,7 +768,7 @@ static void emit_master_header_boards(FILE *o, can_msg_t **msgs, size_t count)
 		char *enum_name = format_alloc("%sVar", board);
 		fprintf(o, "static constexpr std::uint32_t SDO%s_CAN_ID = %" PRIu64 "u;\n",
 			board, (uint64_t)msg->id);
-		can_msg_t *response = sdo_pair_response(sdo_database, msg);
+		const can_msg_t *response = sdo_pair_response(sdo_database, msg);
 		fprintf(o, "static constexpr std::uint32_t SDO%s_RESPONSE_CAN_ID = %" PRIu64 "u;\n", board, (uint64_t)response->id);
 		fprintf(o, "enum class %s : std::uint16_t {\n", enum_name);
 		signal_t *var_id = find_signal_by_name(msg, "var_id");
@@ -765,6 +882,7 @@ static void generate_master_hpp(can_msg_t **msgs, size_t count, const char *outd
 		"\tno_value,\n"
 		"\ttx_missing,\n"
 		"\tbad_frame,\n"
+		"\tout_of_range,\n"
 		"};\n\n"
 		"struct Frame {\n"
 		"\tstd::uint32_t id;\n"
@@ -869,8 +987,10 @@ static void emit_master_cpp_board_methods(FILE *o, can_msg_t *msg)
 		signal_t *sig = find_multiplexed_signal_by_value(msg, item->value);
 		char *name = sanitize_identifier(item->name, false);
 		fprintf(o, "bool Master::set_%s_%s(%s value) {\n", board_file, name, signal_api_type(sig));
-		fprintf(o, "\treturn send(SDO%s_CAN_ID, Opcode::SET_REQ, %uu, sdodps_encode_%s_%s(value), %uu);\n",
-			board_type, item->value, board_file, name, sig->bit_length);
+		fprintf(o, "\tstd::uint64_t raw = 0u;\n"
+			"\tif (!sdodps_encode_%s_%s(value, raw) || !sdodps_valid_%s_%s(raw)) return false;\n"
+			"\treturn send(SDO%s_CAN_ID, Opcode::SET_REQ, %uu, raw, %uu);\n",
+			board_file, name, board_file, name, board_type, item->value, sig->bit_length);
 		fprintf(o, "}\n\n");
 
 		fprintf(o, "bool Master::take_%s_%s(%s *out) {\n", board_file, name, signal_api_type(sig));
@@ -923,7 +1043,7 @@ static void generate_master_cpp(can_msg_t **msgs, size_t count, const char *outd
 	emit_generated_banner(o);
 	fprintf(o,
 		"#include \"sdodps_master.hpp\"\n\n"
-		"#include <cstring>\n\n"
+		"#include <cmath>\n#include <cstring>\n\n"
 		"namespace sdodps {\n\n");
 	emit_cpp_common_helpers(o);
 	for (size_t i = 0; i < count; i++)
@@ -1073,6 +1193,7 @@ static void emit_slave_cpp_setters(FILE *o, can_msg_t *msg)
 
 static void emit_slave_cpp_read_write(FILE *o, can_msg_t *msg)
 {
+	char *board_file = board_file_name(msg);
 	char *board_type = board_type_name(msg);
 	signal_t *var_id = find_signal_by_name(msg, "var_id");
 	for (size_t i = 0; i < var_id->val_list->val_list_item_count; i++) {
@@ -1087,13 +1208,14 @@ static void emit_slave_cpp_read_write(FILE *o, can_msg_t *msg)
 		fprintf(o, "}\n\n");
 
 		fprintf(o, "Status Slave%s::write_%s(%s value) {\n", board_type, name, signal_api_type(sig));
-		fprintf(o, "\tState &state = instance();\n");
-		fprintf(o, "\tif (!state.%s_writer) return Status::read_only;\n", name);
-		fprintf(o, "\treturn state.%s_writer(value) ? Status::ok : Status::no_value;\n", name);
+		fprintf(o, "\tstd::uint64_t raw = 0u;\n"
+			"\tif (!sdodps_encode_%s_%s(value, raw) || !sdodps_valid_%s_%s(raw)) return Status::out_of_range;\n"
+			"\treturn sdodps_write(instance().%s_writer, value);\n", board_file, name, board_file, name, name);
 		fprintf(o, "}\n\n");
 		free(name);
 	}
 	free(board_type);
+	free(board_file);
 }
 
 static void emit_slave_cpp_process_get(FILE *o, can_msg_t *msg)
@@ -1109,10 +1231,10 @@ static void emit_slave_cpp_process_get(FILE *o, can_msg_t *msg)
 		char *name = sanitize_identifier(item->name, false);
 		fprintf(o, "\tcase %sVar::%s: {\n", board_type, name);
 		fprintf(o, "\t\t%s value = {};\n", signal_api_type(sig));
-		fprintf(o, "\t\tconst Status status = read_%s(&value);\n", name);
-		fprintf(o, "\t\tconst Opcode opcode = status == Status::ok ? Opcode::RES : Opcode::ERR;\n");
-		fprintf(o, "\t\tconst std::uint64_t raw = status == Status::ok ? sdodps_encode_%s_%s(value) : 0u;\n", board_file, name);
-		fprintf(o, "\t\treturn send_response(opcode, var, raw);\n");
+		fprintf(o, "\t\tstd::uint64_t raw = 0u;\n"
+			"\t\tif (read_%s(&value) != Status::ok || !sdodps_encode_%s_%s(value, raw))\n"
+			"\t\t\treturn send_response(Opcode::ERR, var, 0u);\n"
+			"\t\treturn send_response(Opcode::RES, var, raw);\n", name, board_file, name);
 		fprintf(o, "\t}\n");
 		free(name);
 	}
@@ -1133,13 +1255,18 @@ static void emit_slave_cpp_process_set(FILE *o, can_msg_t *msg)
 		signal_t *sig = find_multiplexed_signal_by_value(msg, item->value);
 		char *name = sanitize_identifier(item->name, false);
 		fprintf(o, "\tcase %sVar::%s: {\n", board_type, name);
-		fprintf(o, "\t\tconst %s value = sdodps_decode_%s_%s(payload);\n", signal_api_type(sig), board_file, name);
-		fprintf(o, "\t\tconst Status status = write_%s(value);\n", name);
-		fprintf(o, "\t\tconst Opcode opcode = status == Status::ok ? Opcode::RES : (status == Status::read_only ? Opcode::ERR_WRITE_RO : Opcode::ERR);\n");
-		fprintf(o, "\t\t%s stored = value;\n", signal_api_type(sig));
-		fprintf(o, "\t\tif (status == Status::ok) (void)read_%s(&stored);\n", name);
-		fprintf(o, "\t\tconst std::uint64_t raw = status == Status::ok ? sdodps_encode_%s_%s(stored) : 0u;\n", board_file, name);
-		fprintf(o, "\t\treturn send_response(opcode, var, raw);\n");
+		fprintf(o, "\t\tstd::uint64_t raw = sdodps_get_bits(payload, 24u, %uu);\n"
+			"\t\tif (!sdodps_valid_%s_%s(raw)) return send_response(Opcode::ERR_OUT_OF_RANGE, var, 0u);\n"
+			"\t\tconst %s value = sdodps_decode_%s_%s(payload);\n"
+			"\t\tconst Status status = sdodps_write(instance().%s_writer, value);\n"
+			"\t\tif (status != Status::ok)\n"
+			"\t\t\treturn send_response(status == Status::read_only ? Opcode::ERR_WRITE_RO : Opcode::ERR, var, 0u);\n"
+			"\t\t%s stored{};\n"
+			"\t\tif (read_%s(&stored) == Status::ok && !sdodps_encode_%s_%s(stored, raw))\n"
+			"\t\t\treturn send_response(Opcode::ERR, var, 0u);\n"
+			"\t\treturn send_response(Opcode::RES, var, raw);\n",
+			sig->bit_length, board_file, name, signal_api_type(sig), board_file, name,
+			name, signal_api_type(sig), name, board_file, name);
 		fprintf(o, "\t}\n");
 		free(name);
 	}
@@ -1157,7 +1284,7 @@ static void generate_slave_cpp(can_msg_t *msg, const char *outdir)
 	emit_generated_banner(o);
 	fprintf(o,
 		"#include \"sdodps_slave_%s.hpp\"\n\n"
-		"#include <cstring>\n\n"
+		"#include <cmath>\n#include <cstring>\n\n"
 		"namespace sdodps {\n\n",
 		board_file);
 	emit_cpp_common_helpers(o);
@@ -1169,6 +1296,11 @@ static void generate_slave_cpp(can_msg_t *msg, const char *outdir)
 	fprintf(o, "void Slave%s::set_tx_callback(TxCallback cb) {\n", board_type);
 	fprintf(o, "\tinstance().tx = cb;\n}\n\n");
 
+	fputs("template <typename T>\n"
+	      "static Status sdodps_write(bool (*writer)(T), T value) {\n"
+	      "\tif (!writer) return Status::read_only;\n"
+	      "\treturn writer(value) ? Status::ok : Status::no_value;\n"
+	      "}\n\n", o);
 	emit_slave_cpp_setters(o, msg);
 	emit_slave_cpp_read_write(o, msg);
 
